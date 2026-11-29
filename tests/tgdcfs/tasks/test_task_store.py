@@ -499,6 +499,7 @@ class TestFinishedTaskPruning:
         running = await store.add_task(TaskType.UPLOAD, "/test/run.txt", "run.txt")
         await store.update_task_progress(running, status=TaskStatus.IN_PROGRESS)
         task = await store.get_task(running)
+        assert task is not None
         task.updated_at = (utcnow() - datetime.timedelta(hours=48)).isoformat()
         pending = await store.add_task(TaskType.UPLOAD, "/test/p.txt", "p.txt")
         done = await self._finished(store, "done.txt")
