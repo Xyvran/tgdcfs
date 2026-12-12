@@ -7,6 +7,7 @@ from python_socks import ProxyError
 
 from tgdcfs.config import Config, StoreConfig
 from tgdcfs.errors import TechnicalError
+from tgdcfs.net.proxy import is_proxy_network_error
 
 from .impl import pyrogram, telethon
 from .interface import TDLibApi
@@ -23,9 +24,12 @@ async def login(config: Config) -> TDLibApi:
     try:
         return await _login(config)
     except (OSError, asyncio.TimeoutError, ProxyError) as ex:
-        # Only network failures can come from the proxy; config and auth
-        # errors pass through unchanged. The library's own error rarely
-        # says that a proxy was involved.
+        # Only network failures can come from the proxy; config, auth and
+        # file errors (such as an unreadable session file) pass through
+        # unchanged. The library's own error rarely says that a proxy was
+        # involved.
+        if not is_proxy_network_error(ex):
+            raise
         raise TechnicalError(
             f"Telegram login through proxy {proxy.masked()} failed: {ex}"
         ) from ex

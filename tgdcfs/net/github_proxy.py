@@ -49,6 +49,29 @@ def install_github_proxy(proxy: Optional[ProxyConfig]) -> None:
             )
 
 
+def _env_ca_bundle() -> Optional[str]:
+    """The CA bundle from REQUESTS_CA_BUNDLE / CURL_CA_BUNDLE, if any.
+
+    trust_env=False stops requests from reading these variables, which
+    PyGithub's own sessions honour.
+    """
+    return os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
+
+
+def _apply_env_ca_bundle(connection: Any) -> None:
+    """Keep the CA bundle variables working for proxied connections.
+
+    PyGithub passes ``verify=self.verify`` (default ``True``) with every
+    request, and a request-level value wins over ``session.verify``. So the
+    bundle has to go on the connection object, and only where PyGithub
+    still has its default: an explicit ``verify`` given to ``Github`` wins.
+    """
+    if connection.verify is True:
+        ca_bundle = _env_ca_bundle()
+        if ca_bundle:
+            connection.verify = ca_bundle
+
+
 def _shared_session(retry: Any, pool_size: int) -> requests.Session:
     global _session
     with _lock:
@@ -60,13 +83,6 @@ def _shared_session(retry: Any, pool_size: int) -> requests.Session:
             session.auth = Requester.noopAuth
             # Only the config decides about proxies, not HTTPS_PROXY & co.
             session.trust_env = False
-            # trust_env=False also stops requests from reading the CA bundle
-            # variables, which PyGithub's own sessions honour. Keep them.
-            ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
-                "CURL_CA_BUNDLE"
-            )
-            if ca_bundle:
-                session.verify = ca_bundle
             session.proxies = requests_proxies(_proxy)
             adapter = requests_adapter(
                 _proxy,
@@ -85,6 +101,7 @@ class _ProxiedHTTPSConnection(HTTPSRequestsConnectionClass):
         super().__init__(*args, **kwargs)
         self.session.close()
         self.session = _shared_session(self.retry, self.pool_size)
+        _apply_env_ca_bundle(self)
 
     def close(self) -> None:
         # The session is shared by every connection object; keep it open.
@@ -96,6 +113,7 @@ class _ProxiedHTTPConnection(HTTPRequestsConnectionClass):
         super().__init__(*args, **kwargs)
         self.session.close()
         self.session = _shared_session(self.retry, self.pool_size)
+        _apply_env_ca_bundle(self)
 
     def close(self) -> None:
         pass

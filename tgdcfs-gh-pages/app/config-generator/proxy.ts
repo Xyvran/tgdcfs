@@ -239,6 +239,16 @@ export const proxyEntryErrors = (
   return errors;
 };
 
+// Pyrofork cannot use an https proxy; true when Telegram would inherit one
+// from the default.
+const telegramInheritsUnsupportedDefault = (
+  settings: ProxySettings,
+  telegramLib: "pyrogram" | "telethon"
+): boolean =>
+  effectiveProxy(settings, "telegram") === settings.default &&
+  telegramLib === "pyrogram" &&
+  settings.default.scheme === "https";
+
 // Errors of the whole block, including a default that reaches Telegram
 // on Pyrofork.
 export const proxySettingsErrors = (
@@ -251,13 +261,7 @@ export const proxySettingsErrors = (
     discord: proxyEntryErrors(settings.discord, "discord", telegramLib),
     github: proxyEntryErrors(settings.github, "github", telegramLib),
   };
-  const telegram = effectiveProxy(settings, "telegram");
-  if (
-    settings.enabled &&
-    telegram === settings.default &&
-    telegramLib === "pyrogram" &&
-    settings.default.scheme === "https"
-  ) {
+  if (settings.enabled && telegramInheritsUnsupportedDefault(settings, telegramLib)) {
     result.default.scheme =
       "https reaches Telegram through the default, which needs Telethon; set Telegram to direct or its own proxy";
   }
@@ -331,14 +335,24 @@ export const proxySettingsToYaml = (
   const valid = (slot: "default" | ProxyService) =>
     Object.keys(errors[slot]).length === 0;
   const block: Record<string, unknown> = {};
-  const hasDefault = settings.default.mode === "custom" && valid("default");
+  // The Pyrofork/https conflict is shown on the default slot, but it only
+  // concerns Telegram: Discord and GitHub still get the default, and
+  // Telegram is opted out of it (the form still shows the error).
+  const telegramConflict = telegramInheritsUnsupportedDefault(settings, telegramLib);
+  const hasDefault =
+    settings.default.mode === "custom" &&
+    Object.keys(proxyEntryErrors(settings.default, "default", telegramLib)).length === 0;
   if (hasDefault) block.default = proxyEntryToYaml(settings.default);
   PROXY_SERVICES.forEach((service) => {
     const entry = settings[service];
     if (entry.mode === "custom") {
       if (valid(service)) block[service] = proxyEntryToYaml(entry);
-    } else if (entry.mode === "direct" && hasDefault) {
-      // Only needed to opt out of the default.
+    } else if (
+      hasDefault &&
+      (entry.mode === "direct" || (service === "telegram" && telegramConflict))
+    ) {
+      // Only needed to opt out of the default; Telegram is also opted out
+      // when it cannot use the default (see telegramConflict).
       block[service] = "none";
     }
   });

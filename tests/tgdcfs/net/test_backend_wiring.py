@@ -1,5 +1,6 @@
 """Every place that opens a connection receives the configured proxy."""
 
+import socket
 from typing import List
 from unittest.mock import AsyncMock, Mock
 
@@ -7,13 +8,13 @@ import discord
 import pytest
 import requests
 from aiohttp_socks import ProxyConnector
-from python_socks import ProxyError
 from github import Auth, Github
 from github.Requester import (
     HTTPRequestsConnectionClass,
     HTTPSRequestsConnectionClass,
     Requester,
 )
+from python_socks import ProxyError
 
 from tgdcfs.backends.discord import client as discord_client
 from tgdcfs.backends.discord.client import DiscordBotAPI, login_as_bot
@@ -175,6 +176,17 @@ class TestTelegramLoginErrors:
         with pytest.raises(ConnectionError):
             await telegram_factory.login(telegram_config(proxy=None))
 
+    async def test_file_error_is_not_blamed_on_the_proxy(self, mocker):
+        mocker.patch.object(
+            telegram_factory,
+            "_login",
+            AsyncMock(
+                side_effect=PermissionError(13, "Permission denied", "bot.session")
+            ),
+        )
+        with pytest.raises(PermissionError):
+            await telegram_factory.login(telegram_config())
+
 
 def make_bot() -> Mock:
     bot = Mock()
@@ -207,8 +219,9 @@ class TestDiscord:
         try:
             assert isinstance(connector, ProxyConnector)
             assert connector._proxy_host == "proxy.example"
-            # Same as discord.py's own connector: no connection cap.
+            # Same as discord.py's own connector: no connection cap, IPv4.
             assert connector.limit == 0
+            assert connector._family == socket.AF_INET
         finally:
             await connector.close()
 
@@ -228,10 +241,19 @@ class TestDiscord:
         await login_as_bot("token")
         assert "connector" not in made[0]
 
-    async def test_rejected_login_names_the_proxy(self, clients):
+    async def test_rejected_token_is_not_blamed_on_the_proxy(self, clients):
         bots, made = clients
         failing = make_bot()
         failing.login.side_effect = discord.LoginFailure("Improper token")
+        bots.append(failing)
+        with pytest.raises(discord.LoginFailure, match="Improper token"):
+            await login_as_bot("token", proxy=SOCKS)
+        await made[0]["connector"].close()
+
+    async def test_rejecting_proxy_is_named(self, clients):
+        bots, made = clients
+        failing = make_bot()
+        failing.login.side_effect = ProxyError("Connection refused by proxy")
         bots.append(failing)
         with pytest.raises(TechnicalError, match=r"user:\*\*\*@proxy\.example"):
             await login_as_bot("token", proxy=SOCKS)
@@ -310,14 +332,23 @@ class TestGithub:
         monkeypatch.setenv(var, "/etc/corp-ca.pem")
         install_github_proxy(SOCKS)
         _, https_cls = self.connection_classes()
-        assert https_cls("api.github.com", 443).session.verify == "/etc/corp-ca.pem"
+        connection = https_cls("api.github.com", 443)
+        # PyGithub sends verify=connection.verify with every request, which
+        # wins over session.verify, so the bundle must be on the connection.
+        assert connection.verify == "/etc/corp-ca.pem"
+
+    def test_explicit_verify_wins_over_ca_bundle(self, monkeypatch):
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/etc/corp-ca.pem")
+        install_github_proxy(SOCKS)
+        _, https_cls = self.connection_classes()
+        assert https_cls("api.github.com", 443, verify=False).verify is False
 
     def test_default_verification_without_ca_bundle(self, monkeypatch):
         monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
         monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
         install_github_proxy(SOCKS)
         _, https_cls = self.connection_classes()
-        assert https_cls("api.github.com", 443).session.verify is True
+        assert https_cls("api.github.com", 443).verify is True
 
     def test_requests_go_to_the_proxy(self, mocker):
         install_github_proxy(SOCKS)

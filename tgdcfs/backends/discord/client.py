@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import socket
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
@@ -29,7 +30,7 @@ import discord
 from discord.utils import snowflake_time
 
 from tgdcfs.errors import MessageNotFound, TechnicalError
-from tgdcfs.net.proxy import ProxyConfig, aiohttp_connector
+from tgdcfs.net.proxy import ProxyConfig, aiohttp_connector, is_proxy_network_error
 from tgdcfs.reqres import Document, MessageResp
 
 logger = logging.getLogger(__name__)
@@ -363,7 +364,7 @@ async def login_as_bot(
         except Exception as ex:
             await bot.close()
             if not is_transient(ex):
-                if proxy is not None:
+                if proxy is not None and is_proxy_network_error(ex):
                     raise TechnicalError(
                         f"Discord login through proxy {proxy.masked()} failed: {ex}"
                     ) from ex
@@ -390,8 +391,10 @@ def _new_bot(proxy: Optional[ProxyConfig] = None) -> discord.Client:
 
     # discord.py uses the session behind this connector for the REST API
     # and the gateway websocket alike, and closes it with the client.
-    # discord.py's own connector has no connection cap (limit=0); keep that.
-    connector = aiohttp_connector(proxy, limit=0)
+    # discord.py's own connector has no connection cap (limit=0) and forces
+    # IPv4 ("discord does not support ipv6"); keep both. family only matters
+    # where the target is resolved locally (socks4, socks5).
+    connector = aiohttp_connector(proxy, limit=0, family=socket.AF_INET)
     if connector is not None:
         bot = discord.Client(intents=intents, connector=connector)
     else:

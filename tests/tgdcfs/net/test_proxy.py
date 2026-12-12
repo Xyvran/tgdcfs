@@ -2,6 +2,7 @@
 """Parsing of the ``proxy`` block and the per-library mappings."""
 
 import base64
+import socket
 import ssl
 
 import pytest
@@ -150,6 +151,21 @@ class TestMTProxy:
         assert len(raw) == 16
         assert normalize_mtproxy_secret(value) == raw.hex()
 
+    @pytest.mark.parametrize("prefix", ["dd", "ee"])
+    def test_plain_secret_with_reserved_first_byte_is_rejected(self, prefix):
+        # 16 bytes: a plain secret, but Telethon would strip the prefix.
+        secret = prefix + PLAIN_SECRET[2:]
+        with pytest.raises(
+            ValueError, match=f"16-byte MTProxy secret starting with '{prefix}'"
+        ):
+            p(f"mtproto://mt.example:443?secret={secret}")
+
+    def test_secret_kind_follows_length(self):
+        cfg = ProxyConfig(
+            scheme="mtproto", host="h", port=1, secret="dd" + PLAIN_SECRET[2:]
+        )
+        assert cfg.secret_kind == "plain"
+
     def test_fake_tls_secret_is_rejected(self):
         with pytest.raises(ValueError, match="fake-TLS"):
             p(f"mtproto://mt.example:443?secret={EE_SECRET}")
@@ -221,6 +237,17 @@ class TestMapping:
             }
         )
         assert cfg.secret == PLAIN_SECRET
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"mtproto://mt.example:443?secret={DD_SECRET}",
+            f"tg://proxy?server=mt.example&port=443&secret={DD_SECRET}",
+        ],
+    )
+    def test_secret_in_url_and_mapping_is_rejected(self, url):
+        with pytest.raises(ValueError, match="set both in the url"):
+            p({"url": url, "secret": PLAIN_SECRET})
 
     def test_secret_only_for_mtproto(self):
         with pytest.raises(ValueError, match="only used by mtproto"):
@@ -514,6 +541,13 @@ class TestAiohttpMapping:
         connector = aiohttp_connector(p("socks5://h:1"), limit=0)
         try:
             assert connector.limit == 0
+        finally:
+            await connector.close()
+
+    async def test_extra_connector_arguments(self):
+        connector = aiohttp_connector(p("socks5://h:1"), family=socket.AF_INET)
+        try:
+            assert connector._family == socket.AF_INET
         finally:
             await connector.close()
 

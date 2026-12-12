@@ -72,7 +72,9 @@ class ProxyConfig:
     def secret_kind(self) -> Optional[MTProxySecretKind]:
         if self.secret is None:
             return None
-        return "dd" if self.secret.startswith("dd") else "plain"
+        # The length decides, not the prefix: a plain 16-byte secret may
+        # start with 0xdd too (normalize_mtproxy_secret rejects those).
+        return "dd" if len(self.secret) == 34 else "plain"
 
     @property
     def randomized_padding(self) -> bool:
@@ -333,7 +335,7 @@ def _parse_url(
         if parts.username or parts.password:
             raise ValueError(f"{where}: MTProxy has no user name or password")
         query = _parse_query(parts.query)
-        raw = secret_override or _single(query, "secret", where)
+        raw = _pick_secret(_single(query, "secret", where), secret_override, where)
         if not raw:
             raise ValueError(f"{where}: the MTProxy secret is missing")
         return ProxyConfig(
@@ -374,7 +376,7 @@ def _parse_mtproxy_query(
     params = _parse_query(query)
     server = _single(params, "server", where)
     port_s = _single(params, "port", where)
-    raw = secret_override or _single(params, "secret", where)
+    raw = _pick_secret(_single(params, "secret", where), secret_override, where)
     if not server or not port_s or not raw:
         raise ValueError(
             f"{where}: the MTProxy link needs server, port and secret parameters"
@@ -391,6 +393,18 @@ def _parse_mtproxy_query(
         port=port,
         secret=normalize_mtproxy_secret(raw, where),
     )
+
+
+def _pick_secret(
+    from_url: Optional[str], from_mapping: Optional[str], where: str
+) -> Optional[str]:
+    """The MTProxy secret; it may come from the url or the mapping, not both."""
+    if from_url and from_mapping:
+        raise ValueError(
+            f"{where}: the MTProxy secret is set both in the url and as "
+            f"secret/secret_env/secret_file"
+        )
+    return from_url or from_mapping
 
 
 def _parse_query(query: str) -> Dict[str, list]:
@@ -452,12 +466,26 @@ def normalize_mtproxy_secret(raw: str, where: str = "proxy.telegram") -> str:
     )
     if data is None:
         raise ValueError(f"{where}: the MTProxy secret is neither hex nor base64")
+    if data[:1] == b"\xee" and len(data) == 16:
+        raise ValueError(
+            f"{where}: a 16-byte MTProxy secret starting with 'ee' cannot be "
+            f"used (Telethon reads 'ee' as the fake-TLS prefix); ask the proxy "
+            f"operator for another secret"
+        )
     if data[:1] == b"\xee":
         raise ValueError(
             f"{where}: fake-TLS MTProxy secrets (starting with 'ee') are not "
             f"supported; ask the proxy operator for a 'dd' secret"
         )
     if len(data) == 16:
+        if data[0] == 0xDD:
+            # Telethon strips a leading 'dd' from every secret, which would
+            # leave 15 bytes and fail at the first connection.
+            raise ValueError(
+                f"{where}: a 16-byte MTProxy secret starting with 'dd' cannot "
+                f"be used (Telethon reads 'dd' as the padding prefix); ask the "
+                f"proxy operator for another secret"
+            )
         return data.hex()
     if len(data) == 17 and data[0] == 0xDD:
         return data.hex()
@@ -465,6 +493,29 @@ def normalize_mtproxy_secret(raw: str, where: str = "proxy.telegram") -> str:
         f"{where}: invalid MTProxy secret (expected 16 bytes, or 17 bytes "
         f"starting with 'dd'; got {len(data)} bytes)"
     )
+
+
+def is_proxy_network_error(ex: BaseException) -> bool:
+    """Whether ``ex`` is a network failure that a proxy may have caused.
+
+    File errors (an ``OSError`` with a file name, such as a session file
+    that cannot be read) and auth errors are not; they should reach the
+    user without a hint at the proxy.
+    """
+    from python_socks import ProxyConnectionError, ProxyError, ProxyTimeoutError
+
+    if isinstance(
+        ex, (ProxyError, ProxyConnectionError, ProxyTimeoutError, TimeoutError)
+    ):
+        return True
+    try:
+        import aiohttp
+
+        if isinstance(ex, aiohttp.ClientConnectionError):
+            return True
+    except ImportError:  # pragma: no cover
+        pass
+    return isinstance(ex, OSError) and ex.filename is None
 
 
 # -- TLS to the proxy -----------------------------------------------------
@@ -542,7 +593,9 @@ def pyrogram_proxy(cfg: Optional[ProxyConfig]) -> Optional[Dict[str, Any]]:
 # -- aiohttp (Discord) -------------------------------------------------------
 
 
-def aiohttp_connector(cfg: Optional[ProxyConfig], limit: int = 100) -> Any:
+def aiohttp_connector(
+    cfg: Optional[ProxyConfig], limit: int = 100, **kwargs: Any
+) -> Any:
     """An aiohttp connector that tunnels every connection through ``cfg``.
 
     One connector type for all schemes keeps the TLS of the proxy apart
@@ -551,7 +604,8 @@ def aiohttp_connector(cfg: Optional[ProxyConfig], limit: int = 100) -> Any:
     session and is closed with it, so call this once per session.
 
     ``limit`` caps simultaneous connections like ``TCPConnector(limit=)``;
-    the default matches aiohttp's, pass ``0`` for no cap.
+    the default matches aiohttp's, pass ``0`` for no cap. Further keyword
+    arguments (such as ``family``) go to the connector unchanged.
     """
     if cfg is None:
         return None
@@ -575,6 +629,7 @@ def aiohttp_connector(cfg: Optional[ProxyConfig], limit: int = 100) -> Any:
         rdns=cfg.scheme in ("socks5h", "http", "https"),
         proxy_ssl=proxy_ssl_context(cfg) if cfg.scheme == "https" else None,
         limit=limit,
+        **kwargs,
     )
 
 
