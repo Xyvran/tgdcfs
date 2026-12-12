@@ -2,7 +2,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Literal, Optional, Self, TypedDict
+from typing import Any, Dict, List, Literal, Mapping, Optional, Self, TypedDict
 
 import yaml
 
@@ -177,46 +177,323 @@ class GithubRepoConfig:
         )
 
 
+@dataclass
+class GitlabRepoConfig:
+    """A GitLab project holding the directory tree, on gitlab.com or a
+    self-hosted instance (``url``).
+
+    ``ssl_verify`` is ``True``, ``False`` or the path of a CA bundle, for
+    instances behind a certificate of their own.
+    """
+
+    project: str
+    branch: str
+    access_token: str
+    url: str = "https://gitlab.com"
+    ssl_verify: bool | str = True
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Self:
+        for key in ("project", "branch", "access_token"):
+            if not data.get(key):
+                raise ValueError(f"gitlab_repo: '{key}' is required")
+        ssl_verify = data.get("ssl_verify", True)
+        if not isinstance(ssl_verify, (bool, str)):
+            raise ValueError(
+                "gitlab_repo: 'ssl_verify' must be true, false or a CA bundle path"
+            )
+        return cls(
+            project=str(data["project"]),
+            branch=str(data["branch"]),
+            access_token=str(data["access_token"]),
+            url=str(data.get("url") or "https://gitlab.com").rstrip("/"),
+            ssl_verify=ssl_verify,
+        )
+
+
 class MetadataType(Enum):
     PINNED_MESSAGE = "pinned_message"
     GITHUB_REPO = "github_repo"
+    GITLAB_REPO = "gitlab_repo"
 
 
-class MetadataConfigDict(TypedDict):
+class MetadataConfigDict(TypedDict, total=False):
     name: str
     type: str
     github_repo: Optional[Dict]
+    gitlab_repo: Optional[Dict]
+    backends: Optional[Dict]
+    writer: Optional[str]
+    redundancy: Optional[str]
+    routes: Optional[Dict]
+    flush_interval_seconds: Optional[float]
+    health_interval_seconds: Optional[float]
+    auto_promote: Optional[bool]
 
 
 @dataclass
-class MetadataConfig:
+class MetadataBackendConfig:
+    """One metadata backend of a file system."""
+
     name: str
     type: MetadataType
-    github_repo: Optional[GithubRepoConfig]
+    github_repo: Optional[GithubRepoConfig] = None
+    gitlab_repo: Optional[GitlabRepoConfig] = None
 
     @classmethod
-    def from_dict(cls, data: MetadataConfigDict) -> Self:
-        if (
-            data.get("type", MetadataType.PINNED_MESSAGE.value)
-            == MetadataType.PINNED_MESSAGE.value
-        ):
-            return cls(
-                name=data.get("name", "default"),
-                type=MetadataType.PINNED_MESSAGE,
-                github_repo=None,
-            )
-        if data["type"] == MetadataType.GITHUB_REPO.value:
+    def from_dict(cls, name: str, data: dict) -> Self:
+        kind = data.get("type", MetadataType.PINNED_MESSAGE.value)
+        if kind == MetadataType.PINNED_MESSAGE.value:
+            return cls(name=name, type=MetadataType.PINNED_MESSAGE)
+        if kind == MetadataType.GITHUB_REPO.value:
             if not (gh_repo_config := data.get("github_repo")):
                 raise ValueError(
                     "GitHub repo configuration is required for GITHUB_REPO type"
                 )
             return cls(
-                name=data.get("name", "default"),
+                name=name,
                 type=MetadataType.GITHUB_REPO,
                 github_repo=GithubRepoConfig.from_dict(gh_repo_config),
             )
+        if kind == MetadataType.GITLAB_REPO.value:
+            if not (gl_repo_config := data.get("gitlab_repo")):
+                raise ValueError(
+                    "GitLab repo configuration is required for GITLAB_REPO type"
+                )
+            return cls(
+                name=name,
+                type=MetadataType.GITLAB_REPO,
+                gitlab_repo=GitlabRepoConfig.from_dict(gl_repo_config),
+            )
         raise ValueError(
-            f"Unknown metadata type: {data['type']}, available options: {', '.join(e.value for e in MetadataType)}"
+            f"Unknown metadata type: {kind}, available options: "
+            f"{', '.join(e.value for e in MetadataType)}"
+        )
+
+    @property
+    def location(self) -> tuple:
+        """What two backends must not share: the same repo and branch
+        written by two backends would overwrite each other."""
+        if self.github_repo is not None:
+            return ("github", self.github_repo.repo, self.github_repo.commit)
+        if self.gitlab_repo is not None:
+            return (
+                "gitlab",
+                self.gitlab_repo.url,
+                self.gitlab_repo.project,
+                self.gitlab_repo.branch,
+            )
+        return ("pinned_message",)
+
+
+# Minimum number of backends per route for each ``redundancy`` level.
+REDUNDANCY_LEVELS: Dict[str, int] = {"single": 1, "mirror": 2, "triple": 3}
+
+
+@dataclass
+class MetadataRoute:
+    """A subtree (``path``, ``/`` for the whole tree) and the backends
+    holding it; the first one is the writer."""
+
+    path: str
+    backends: List[str]
+
+    @property
+    def segments(self) -> List[str]:
+        return [part for part in self.path.split("/") if part]
+
+
+def normalize_route_path(path: object, where: str) -> str:
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError(f"{where}: route '{path}' must start with '/'")
+    trimmed = path.rstrip("/") or "/"
+    parts = trimmed.split("/")[1:]
+    if trimmed != "/" and (not all(parts) or any(p in (".", "..") for p in parts)):
+        raise ValueError(f"{where}: route '{path}' is not a clean absolute path")
+    return "/" + "/".join(p for p in parts if p)
+
+
+@dataclass
+class MetadataConfig:
+    """Where the directory tree of a file system lives.
+
+    The short form names one backend (``type`` plus its settings). The
+    long form names several (``backends``) and replicates the tree
+    between them: each route (a subtree, ``/`` for the rest) has one
+    writer, the first backend listed, and replicas that receive
+    snapshots of it every ``flush_interval_seconds``. ``redundancy``
+    (``single``, ``mirror``, ``triple``) is the least number of backends
+    every route must have. With ``auto_promote`` a replica takes over
+    when the writer fails. ``type``/``github_repo`` describe the writer
+    of ``/``.
+    """
+
+    name: str
+    type: MetadataType
+    github_repo: Optional[GithubRepoConfig]
+    gitlab_repo: Optional[GitlabRepoConfig] = None
+    backends: Dict[str, MetadataBackendConfig] = field(default_factory=dict)
+    routes: List[MetadataRoute] = field(default_factory=list)
+    redundancy: str = "single"
+    flush_interval_seconds: float = 5.0
+    health_interval_seconds: float = 30.0
+    auto_promote: bool = True
+
+    @property
+    def replicated(self) -> bool:
+        """Whether more than one backend (or route) is involved."""
+        return len(self.backends) > 1 or len(self.routes) > 1
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        name = data.get("name", "default")
+        if data.get("backends") is None:
+            backend = MetadataBackendConfig.from_dict("default", dict(data))
+            return cls(
+                name=name,
+                type=backend.type,
+                github_repo=backend.github_repo,
+                gitlab_repo=backend.gitlab_repo,
+                backends={"default": backend},
+                routes=[MetadataRoute(path="/", backends=["default"])],
+            )
+        return cls._from_long_form(name, data)
+
+    @classmethod
+    def _from_long_form(cls, name: str, data: Mapping[str, Any]) -> Self:
+        where = f"filesystems.{name}.metadata"
+        if data.get("type") or data.get("github_repo") or data.get("gitlab_repo"):
+            raise ValueError(
+                f"{where}: 'type', 'github_repo' and 'gitlab_repo' belong into "
+                f"the entries of 'backends' once 'backends' is used"
+            )
+        raw_backends = data.get("backends")
+        if not isinstance(raw_backends, dict) or not raw_backends:
+            raise ValueError(f"{where}.backends: expected a non-empty mapping")
+        backends = {
+            str(key): MetadataBackendConfig.from_dict(str(key), value or {})
+            for key, value in raw_backends.items()
+        }
+
+        seen: Dict[tuple, str] = {}
+        for backend in backends.values():
+            location = backend.location
+            if location in seen:
+                what = (
+                    "only one pinned_message backend fits a file system (it "
+                    "lives in the primary store)"
+                    if backend.type == MetadataType.PINNED_MESSAGE
+                    else "they would overwrite each other"
+                )
+                raise ValueError(
+                    f"{where}.backends: '{seen[location]}' and '{backend.name}' "
+                    f"point at the same place; {what}"
+                )
+            seen[location] = backend.name
+
+        redundancy = str(data.get("redundancy") or "single")
+        if redundancy not in REDUNDANCY_LEVELS:
+            raise ValueError(
+                f"{where}.redundancy: unknown level '{redundancy}', available "
+                f"options: {', '.join(REDUNDANCY_LEVELS)}"
+            )
+
+        writer = data.get("writer")
+        raw_routes = data.get("routes")
+        if raw_routes is None:
+            first = str(writer) if writer is not None else next(iter(backends))
+            if first not in backends:
+                raise ValueError(f"{where}.writer: unknown backend '{first}'")
+            routes = [
+                MetadataRoute(
+                    path="/",
+                    backends=[first, *(b for b in backends if b != first)],
+                )
+            ]
+        else:
+            if writer is not None:
+                raise ValueError(
+                    f"{where}: with 'routes' the writer of a route is the first "
+                    f"backend it lists; drop 'writer'"
+                )
+            if not isinstance(raw_routes, dict) or not raw_routes:
+                raise ValueError(f"{where}.routes: expected a non-empty mapping")
+            routes = []
+            for path, names in raw_routes.items():
+                if isinstance(names, str):
+                    names = [names]
+                if not isinstance(names, list) or not names:
+                    raise ValueError(
+                        f"{where}.routes['{path}']: expected a list of backends"
+                    )
+                routes.append(
+                    MetadataRoute(
+                        path=normalize_route_path(path, f"{where}.routes"),
+                        backends=[str(n) for n in names],
+                    )
+                )
+            routes.sort(key=lambda r: len(r.segments))
+
+        paths = [r.path for r in routes]
+        if len(set(paths)) != len(paths):
+            raise ValueError(f"{where}.routes: a path is listed twice")
+        if "/" not in paths:
+            raise ValueError(f"{where}.routes: a route for '/' is required")
+        used: Dict[str, str] = {}
+        for route in routes:
+            if len(set(route.backends)) != len(route.backends):
+                raise ValueError(
+                    f"{where}.routes['{route.path}']: a backend is listed twice"
+                )
+            for backend_name in route.backends:
+                if backend_name not in backends:
+                    raise ValueError(
+                        f"{where}.routes['{route.path}']: unknown backend "
+                        f"'{backend_name}'"
+                    )
+                if backend_name in used:
+                    raise ValueError(
+                        f"{where}.routes: backend '{backend_name}' is used by "
+                        f"'{used[backend_name]}' and '{route.path}'; every "
+                        f"backend holds exactly one subtree"
+                    )
+                used[backend_name] = route.path
+            if len(route.backends) < REDUNDANCY_LEVELS[redundancy]:
+                raise ValueError(
+                    f"{where}.routes['{route.path}']: redundancy '{redundancy}' "
+                    f"needs at least {REDUNDANCY_LEVELS[redundancy]} backends, "
+                    f"got {len(route.backends)}"
+                )
+        unused = [b for b in backends if b not in used]
+        if unused:
+            raise ValueError(
+                f"{where}.backends: {', '.join(unused)} not used by any route"
+            )
+
+        def seconds(key: str, default: float) -> float:
+            value: Any = data.get(key)
+            if value is None:
+                return default
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{where}.{key}: expected a number of seconds")
+            if number <= 0:
+                raise ValueError(f"{where}.{key}: must be greater than 0")
+            return number
+
+        root_writer = backends[routes[0].backends[0]]
+        return cls(
+            name=name,
+            type=root_writer.type,
+            github_repo=root_writer.github_repo,
+            gitlab_repo=root_writer.gitlab_repo,
+            backends=backends,
+            routes=routes,
+            redundancy=redundancy,
+            flush_interval_seconds=seconds("flush_interval_seconds", 5.0),
+            health_interval_seconds=seconds("health_interval_seconds", 30.0),
+            auto_promote=bool(data.get("auto_promote", True)),
         )
 
 
@@ -1083,11 +1360,8 @@ class FilesystemConfig:
                 f"filesystems.{name}: 'strict: true' promises the mirror copy when "
                 f"the write is answered and cannot be combined with 'write_ack: cache'"
             )
-        metadata_data: MetadataConfigDict = {
-            "name": name,
-            "type": MetadataType.PINNED_MESSAGE.value,
-            "github_repo": None,
-        }
+        # Without a type the short form means pinned_message.
+        metadata_data: MetadataConfigDict = {"name": name}
         metadata_data.update(data.get("metadata") or {})  # type: ignore[typeddict-item]
         metadata = MetadataConfig.from_dict(metadata_data)
         return cls(

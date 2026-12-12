@@ -99,6 +99,37 @@ the fact on the commits that shipped them.
   at the byte it had reached, at most three times before it fails
   (`stall_timeout_seconds`, `stall_restarts`). A single hanging request
   used to stall a backfill indefinitely.
+- Replicated metadata backends. A file system's `metadata` block can
+  list several backends under the new `metadata.backends` (name to
+  `{type, github_repo | gitlab_repo}`); one is the writer, the others
+  receive the tree as a snapshot. New fields, all optional:
+  `redundancy` (`single` | `mirror` | `triple`, default `single`),
+  `writer` (default: the first backend), `routes` (folder path to a list
+  of backends, the first one is that route's writer; default: everything
+  on `/`), `flush_interval_seconds` (default `5`),
+  `health_interval_seconds` (default `30`) and `auto_promote` (default
+  `true`). Every copy carries a generation counter (`generation` in the
+  pinned blob, `.tgdcfs-generation.json` in a git repository); at
+  startup the tree is loaded from the fastest backend holding the newest
+  generation, backends that are behind are caught up, and a failing
+  writer is replaced by the most current replica while the process runs.
+  A route's folder and the folders above it cannot be moved, renamed or
+  deleted (new error code 19, `MetadataRouteProtected`, HTTP 403). The
+  short form `metadata: {type: ...}` is unchanged. See "Metadata
+  redundancy" in the README.
+- `gitlab_repo` metadata backend for gitlab.com and self-hosted GitLab:
+  `project`, `branch`, `access_token` (scope `api`), `url` (default
+  `https://gitlab.com`) and `ssl_verify` (default `true`; `false` or a CA
+  bundle path). Same repository layout as `github_repo`, one commit per
+  metadata write. New dependency `python-gitlab`.
+- `proxy.gitlab` for the GitLab metadata backend (same schemes as
+  `proxy.github`).
+- `GET /api/filesystems` reports `metadata_replication` per file system
+  (`null` for a single backend): role, generation, reachability, latency
+  and last error of every metadata backend, per route. The mini app's
+  replication dialog shows it, and the config generator can build and
+  import the new metadata block, including routes and GitLab.
+
 ### Changed
 
 - The backfill and the `sync: background` replication queue mirror only

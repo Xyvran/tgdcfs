@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Iterable
+from typing import AsyncIterator, Iterable, Optional
 
 from tgdcfs.core.model import TGFSDirectory, TGFSMetadata
 from tgdcfs.core.repository.interface import IMetaDataRepository
@@ -41,6 +41,23 @@ class MetaDataApi:
             self.__pending = True
             return
         await self.__metadata_repo.push()
+
+    async def close(self) -> None:
+        await self.__metadata_repo.close()
+
+    def status(self) -> Optional[dict]:
+        return self.__metadata_repo.status()
+
+    def check_removable(self, directory: TGFSDirectory) -> None:
+        self.__metadata_repo.check_removable(directory)
+
+    async def move_dir(
+        self,
+        directory: TGFSDirectory,
+        to_parent: TGFSDirectory,
+        name: Optional[str] = None,
+    ) -> TGFSDirectory:
+        return await self.__metadata_repo.move_dir(directory, to_parent, name)
 
     def get_root_directory(self) -> TGFSDirectory:
         return self.__metadata_repo.root()

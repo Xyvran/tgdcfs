@@ -5,7 +5,6 @@ from tgdcfs.config import (
     Config,
     EncryptionConfig,
     FilesystemConfig,
-    MetadataType,
     StoreConfig,
 )
 from tgdcfs.core.api import (
@@ -20,14 +19,12 @@ from tgdcfs.core.mirror import MirrorGroup, MirrorStore
 from tgdcfs.core.model import TGFSFileRef
 from tgdcfs.core.replication import ReplicationQueue, file_path
 from tgdcfs.core.repository.impl import (
-    PinnedMessageMetadataRepository,
     StoreFDRepository,
     StoreFileContentRepository,
 )
 from tgdcfs.core.repository.interface import (
     IFDRepository,
     IFileContentRepository,
-    IMetaDataRepository,
 )
 
 # Builds the live store for a store config; the backends' logins live
@@ -157,24 +154,19 @@ class Client:
             local_versions=cache.complete if cache is not None else None,
         )
 
-        metadata_cfg = filesystem.metadata
-        if metadata_cfg.type == MetadataType.PINNED_MESSAGE:
-            metadata_repo: IMetaDataRepository = PinnedMessageMetadataRepository(
-                store, fc_repo, mirror_group=mirror_group
-            )
-        else:
-            if (github_repo_config := metadata_cfg.github_repo) is None:
-                raise ValueError(
-                    f"configuration filesystems -> {filesystem.name} -> metadata "
-                    f"-> github_repo is required."
-                )
-            from tgdcfs.core.repository.impl.metadata.github_repo import (
-                GithubRepoMetadataRepository,
-            )
+        from tgdcfs.core.repository.impl.metadata.factory import (
+            build_metadata_repository,
+        )
 
-            metadata_repo = GithubRepoMetadataRepository(
-                github_repo_config, name_key=path_name_key, proxy=config.proxy.github
-            )
+        metadata_repo = build_metadata_repository(
+            filesystem.metadata,
+            filesystem=filesystem.name,
+            store=store,
+            fc_repo=fc_repo,
+            mirror_group=mirror_group,
+            name_key=path_name_key,
+            proxies=config.proxy,
+        )
 
         write_back = filesystem.write_ack == "cache" and cache is not None
         fd_api = FileDescApi(
