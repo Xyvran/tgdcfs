@@ -126,6 +126,30 @@ class TestMTProxy:
         b64 = base64.urlsafe_b64encode(raw).decode().rstrip("=")
         assert normalize_mtproxy_secret(b64) == raw.hex()
 
+    def test_standard_base64_secret_with_plus_in_url(self):
+        # Standard base64 keeps '+' and '/'; '+' must not turn into a space.
+        raw = bytes.fromhex(PLAIN_SECRET[:-2] + "fb")
+        b64 = base64.b64encode(raw).decode().rstrip("=")
+        assert "+" in b64
+        cfg = p(f"mtproto://mt.example:443?secret={b64}")
+        assert cfg.secret == raw.hex()
+        cfg = p(f"tg://proxy?server=mt.example&port=443&secret={b64}")
+        assert cfg.secret == raw.hex()
+
+    def test_percent_encoded_secret_in_url(self):
+        raw = bytes.fromhex(PLAIN_SECRET[:-2] + "fb")
+        b64 = base64.b64encode(raw).decode().rstrip("=")
+        quoted = b64.replace("+", "%2B").replace("/", "%2F")
+        assert p(f"mtproto://mt.example:443?secret={quoted}").secret == raw.hex()
+
+    def test_hex_looking_base64_starting_with_ee(self):
+        # 22 hex digits read as hex give 11 bytes starting with 0xee; the
+        # base64 reading is a valid 16-byte secret and must win.
+        value = "ee0123456789abcdef0123"
+        raw = base64.urlsafe_b64decode(value + "==")
+        assert len(raw) == 16
+        assert normalize_mtproxy_secret(value) == raw.hex()
+
     def test_fake_tls_secret_is_rejected(self):
         with pytest.raises(ValueError, match="fake-TLS"):
             p(f"mtproto://mt.example:443?secret={EE_SECRET}")
@@ -478,6 +502,18 @@ class TestAiohttpMapping:
             assert connector._proxy_port == 1
             assert connector._rdns is rdns
             assert isinstance(connector._proxy_ssl, ssl.SSLContext) is tls
+        finally:
+            await connector.close()
+
+    async def test_connection_limit(self):
+        connector = aiohttp_connector(p("socks5://h:1"))
+        try:
+            assert connector.limit == 100
+        finally:
+            await connector.close()
+        connector = aiohttp_connector(p("socks5://h:1"), limit=0)
+        try:
+            assert connector.limit == 0
         finally:
             await connector.close()
 

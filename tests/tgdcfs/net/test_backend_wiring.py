@@ -7,6 +7,7 @@ import discord
 import pytest
 import requests
 from aiohttp_socks import ProxyConnector
+from python_socks import ProxyError
 from github import Auth, Github
 from github.Requester import (
     HTTPRequestsConnectionClass,
@@ -149,6 +150,24 @@ class TestTelegramLoginErrors:
         assert "boom" in message
         assert "secret" not in message
 
+    async def test_non_network_error_is_not_blamed_on_the_proxy(self, mocker):
+        mocker.patch.object(
+            telegram_factory,
+            "_login",
+            AsyncMock(side_effect=ValueError("Account configuration is missing")),
+        )
+        with pytest.raises(ValueError, match="Account configuration"):
+            await telegram_factory.login(telegram_config())
+
+    async def test_proxy_error_names_the_proxy(self, mocker):
+        mocker.patch.object(
+            telegram_factory,
+            "_login",
+            AsyncMock(side_effect=ProxyError("Connection refused by proxy")),
+        )
+        with pytest.raises(TechnicalError, match="through proxy"):
+            await telegram_factory.login(telegram_config())
+
     async def test_error_unchanged_without_proxy(self, mocker):
         mocker.patch.object(
             telegram_factory, "_login", AsyncMock(side_effect=ConnectionError("boom"))
@@ -188,6 +207,8 @@ class TestDiscord:
         try:
             assert isinstance(connector, ProxyConnector)
             assert connector._proxy_host == "proxy.example"
+            # Same as discord.py's own connector: no connection cap.
+            assert connector.limit == 0
         finally:
             await connector.close()
 
@@ -281,6 +302,22 @@ class TestGithub:
         # shared session must survive that.
         first.close()
         assert github_proxy._session is session
+
+    @pytest.mark.parametrize("var", ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"])
+    def test_ca_bundle_variables_are_honoured(self, monkeypatch, var):
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
+        monkeypatch.setenv(var, "/etc/corp-ca.pem")
+        install_github_proxy(SOCKS)
+        _, https_cls = self.connection_classes()
+        assert https_cls("api.github.com", 443).session.verify == "/etc/corp-ca.pem"
+
+    def test_default_verification_without_ca_bundle(self, monkeypatch):
+        monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+        monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
+        install_github_proxy(SOCKS)
+        _, https_cls = self.connection_classes()
+        assert https_cls("api.github.com", 443).session.verify is True
 
     def test_requests_go_to_the_proxy(self, mocker):
         install_github_proxy(SOCKS)

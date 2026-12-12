@@ -168,7 +168,15 @@ class TestTelethonHttpsProxy:
         params = list(inspect.signature(Connection._connect).parameters)
         assert params == ["self", "timeout", "ssl"]
         conn = ConnectionTcpFull("1.2.3.4", 443, 2, loggers=telethon_loggers())
-        for attr in ("_ip", "_port", "_proxy", "_reader", "_writer", "_codec"):
+        for attr in (
+            "_ip",
+            "_port",
+            "_proxy",
+            "_local_addr",
+            "_reader",
+            "_writer",
+            "_codec",
+        ):
             assert hasattr(conn, attr), attr
         assert callable(conn.packet_codec)
         assert callable(conn._init_conn)

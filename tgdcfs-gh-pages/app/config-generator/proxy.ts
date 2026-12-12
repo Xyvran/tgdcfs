@@ -118,8 +118,11 @@ export const mtproxySecretError = (raw: string): string | null => {
     (b): b is number[] => b !== null
   );
   if (candidates.length === 0) return "Neither hex nor base64";
+  // A reading with a valid length wins over one that merely starts with
+  // 0xee, so a hex-looking base64 secret is not taken for fake-TLS.
   const bytes =
-    candidates.find((b) => b.length === 16 || b.length === 17 || b[0] === 0xee) ??
+    candidates.find((b) => b.length === 16 || b.length === 17) ??
+    candidates.find((b) => b[0] === 0xee) ??
     candidates[0];
   if (bytes[0] === 0xee) {
     return "Fake-TLS secrets (starting with 'ee') are not supported; ask for a 'dd' secret";
@@ -127,6 +130,24 @@ export const mtproxySecretError = (raw: string): string | null => {
   if (bytes.length === 16) return null;
   if (bytes.length === 17 && bytes[0] === 0xdd) return null;
   return `Expected 16 bytes, or 17 bytes starting with 'dd' (got ${bytes.length})`;
+};
+
+// One query parameter, like URLSearchParams.get but keeping '+' literal:
+// URLSearchParams turns '+' into a space, which breaks base64 secrets.
+// The server parses the query the same way.
+const queryParam = (query: string, key: string): string | null => {
+  for (const pair of query.split("&")) {
+    const eq = pair.indexOf("=");
+    const name = eq < 0 ? pair : pair.slice(0, eq);
+    const value = eq < 0 ? "" : pair.slice(eq + 1);
+    if (!value) continue;
+    try {
+      if (decodeURIComponent(name) === key) return decodeURIComponent(value);
+    } catch {
+      if (name === key) return value;
+    }
+  }
+  return null;
 };
 
 // A pasted t.me/proxy or tg://proxy link, as Telegram hands them out.
@@ -138,10 +159,9 @@ export const parseMTProxyLink = (
     /^(?:tg:\/\/proxy|https?:\/\/(?:www\.)?(?:t|telegram)\.me\/proxy\/?)\?(.*)$/i
   );
   if (!match) return null;
-  const params = new URLSearchParams(match[1]);
-  const host = params.get("server");
-  const port = params.get("port");
-  const secret = params.get("secret");
+  const host = queryParam(match[1], "server");
+  const port = queryParam(match[1], "port");
+  const secret = queryParam(match[1], "secret");
   if (!host || !port || !secret) return null;
   return { host, port, secret };
 };
@@ -203,7 +223,9 @@ export const proxyEntryErrors = (
       errors.username = "A password needs a user name";
     }
     if (hasPassword && entry.scheme === "socks4") {
-      errors.password = "SOCKS4 has no password, only a user id";
+      // The password field is hidden for SOCKS4, so the error goes on the
+      // visible user id field.
+      errors.username = "SOCKS4 has no password, only a user id; remove the password";
     }
   }
 
@@ -271,7 +293,7 @@ export const proxyEntryToYaml = (entry: ProxyEntry): string | Record<string, unk
 
   if (entry.scheme === "mtproto") {
     if (entry.secret_source === "inline") {
-      return `${base}${address}?secret=${entry.secret.trim()}`;
+      return `${base}${address}?secret=${encodeURIComponent(entry.secret.trim())}`;
     }
     extra[entry.secret_source === "env" ? "secret_env" : "secret_file"] =
       credentialValue(entry, "secret").trim();
@@ -330,8 +352,14 @@ type Mapping = Record<string, unknown>;
 const isMapping = (value: unknown): value is Mapping =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// YAML gives numbers for unquoted digits (``password: 123456``); the server
+// accepts them through str(), so the form keeps them as text.
 const asString = (value: unknown): string =>
-  typeof value === "string" ? value : "";
+  typeof value === "string"
+    ? value
+    : typeof value === "number" || typeof value === "bigint"
+      ? String(value)
+      : "";
 
 const MAPPING_KEYS = [
   "url",
@@ -380,8 +408,11 @@ export const proxyEntryFromYaml = (
       entry.secret_file = asString(raw.secret_file);
     }
     entry.ca_file = asString(raw.ca_file);
-    const verify = asString(raw.verify).trim().toLowerCase();
-    entry.verify = !["false", "no", "off"].includes(verify);
+    // YAML usually gives a boolean here; a string form is accepted too.
+    entry.verify =
+      raw.verify === false
+        ? false
+        : !["false", "no", "off"].includes(asString(raw.verify).trim().toLowerCase());
   } else {
     url = asString(raw).trim();
   }
@@ -423,7 +454,7 @@ export const proxyEntryFromYaml = (
     }
   }
   if (scheme === "mtproto" && match[5]) {
-    const secret = new URLSearchParams(match[5]).get("secret");
+    const secret = queryParam(match[5], "secret");
     if (secret && entry.secret_source === "inline" && entry.secret === "") {
       entry.secret = secret;
     }

@@ -390,7 +390,8 @@ def _new_bot(proxy: Optional[ProxyConfig] = None) -> discord.Client:
 
     # discord.py uses the session behind this connector for the REST API
     # and the gateway websocket alike, and closes it with the client.
-    connector = aiohttp_connector(proxy)
+    # discord.py's own connector has no connection cap (limit=0); keep that.
+    connector = aiohttp_connector(proxy, limit=0)
     if connector is not None:
         bot = discord.Client(intents=intents, connector=connector)
     else:

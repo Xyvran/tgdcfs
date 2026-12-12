@@ -1,6 +1,9 @@
 """Logins and store construction for the Telegram backend."""
 
+import asyncio
 import logging
+
+from python_socks import ProxyError
 
 from tgdcfs.config import Config, StoreConfig
 from tgdcfs.errors import TechnicalError
@@ -19,8 +22,10 @@ async def login(config: Config) -> TDLibApi:
         return await _login(config)
     try:
         return await _login(config)
-    except Exception as ex:
-        # The library's own error rarely says that a proxy was involved.
+    except (OSError, asyncio.TimeoutError, ProxyError) as ex:
+        # Only network failures can come from the proxy; config and auth
+        # errors pass through unchanged. The library's own error rarely
+        # says that a proxy was involved.
         raise TechnicalError(
             f"Telegram login through proxy {proxy.masked()} failed: {ex}"
         ) from ex

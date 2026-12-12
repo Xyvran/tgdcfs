@@ -29,7 +29,7 @@ import os
 import ssl
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +332,7 @@ def _parse_url(
     if scheme == "mtproto":
         if parts.username or parts.password:
             raise ValueError(f"{where}: MTProxy has no user name or password")
-        query = parse_qs(parts.query)
+        query = _parse_query(parts.query)
         raw = secret_override or _single(query, "secret", where)
         if not raw:
             raise ValueError(f"{where}: the MTProxy secret is missing")
@@ -371,7 +371,7 @@ def _is_mtproxy_link(scheme: str, host: Optional[str], netloc: str, path: str) -
 def _parse_mtproxy_query(
     query: str, where: str, secret_override: Optional[str]
 ) -> ProxyConfig:
-    params = parse_qs(query)
+    params = _parse_query(query)
     server = _single(params, "server", where)
     port_s = _single(params, "port", where)
     raw = secret_override or _single(params, "secret", where)
@@ -393,6 +393,23 @@ def _parse_mtproxy_query(
     )
 
 
+def _parse_query(query: str) -> Dict[str, list]:
+    """Split a query string like ``parse_qs``, but keep '+' as a literal '+'.
+
+    ``parse_qs`` decodes '+' to a space, which corrupts MTProxy secrets
+    written in standard base64. Percent escapes are still decoded.
+    """
+    params: Dict[str, list] = {}
+    for pair in query.split("&"):
+        if not pair:
+            continue
+        key, _, value = pair.partition("=")
+        if not value:
+            continue
+        params.setdefault(unquote(key), []).append(unquote(value))
+    return params
+
+
 def _single(params: Dict[str, list], key: str, where: str) -> Optional[str]:
     values = params.get(key)
     if not values:
@@ -412,7 +429,9 @@ def normalize_mtproxy_secret(raw: str, where: str = "proxy.telegram") -> str:
     """
     value = raw.strip()
     # A base64 secret can consist of hex digits only, so both readings are
-    # tried and the first one with a meaningful length wins.
+    # tried. A reading with a valid length (16 or 17 bytes) wins over one
+    # that merely starts with 0xee, so a hex-looking base64 secret is not
+    # mistaken for a fake-TLS one.
     candidates: List[bytes] = []
     if len(value) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in value):
         candidates.append(bytes.fromhex(value))
@@ -425,8 +444,11 @@ def normalize_mtproxy_secret(raw: str, where: str = "proxy.telegram") -> str:
     except (binascii.Error, ValueError):
         pass
     data: Optional[bytes] = next(
-        (c for c in candidates if len(c) in (16, 17) or c[:1] == b"\xee"),
-        candidates[0] if candidates else None,
+        (c for c in candidates if len(c) in (16, 17)),
+        next(
+            (c for c in candidates if c[:1] == b"\xee"),
+            candidates[0] if candidates else None,
+        ),
     )
     if data is None:
         raise ValueError(f"{where}: the MTProxy secret is neither hex nor base64")
@@ -520,13 +542,16 @@ def pyrogram_proxy(cfg: Optional[ProxyConfig]) -> Optional[Dict[str, Any]]:
 # -- aiohttp (Discord) -------------------------------------------------------
 
 
-def aiohttp_connector(cfg: Optional[ProxyConfig]) -> Any:
+def aiohttp_connector(cfg: Optional[ProxyConfig], limit: int = 100) -> Any:
     """An aiohttp connector that tunnels every connection through ``cfg``.
 
     One connector type for all schemes keeps the TLS of the proxy apart
     from the TLS of the service: aiohttp's own ``proxy=`` would check the
     certificates of both with the same context. A connector belongs to one
     session and is closed with it, so call this once per session.
+
+    ``limit`` caps simultaneous connections like ``TCPConnector(limit=)``;
+    the default matches aiohttp's, pass ``0`` for no cap.
     """
     if cfg is None:
         return None
@@ -549,6 +574,7 @@ def aiohttp_connector(cfg: Optional[ProxyConfig]) -> Any:
         password=cfg.password,
         rdns=cfg.scheme in ("socks5h", "http", "https"),
         proxy_ssl=proxy_ssl_context(cfg) if cfg.scheme == "https" else None,
+        limit=limit,
     )
 
 

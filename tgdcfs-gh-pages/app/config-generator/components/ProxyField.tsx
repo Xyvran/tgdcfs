@@ -177,7 +177,24 @@ function ProxyEntryField({
               labelId={`${id}-type`}
               value={entry.scheme}
               label="Type"
-              onChange={(e) => set("scheme", e.target.value as ProxyScheme)}
+              onChange={(e) => {
+                const scheme = e.target.value as ProxyScheme;
+                // SOCKS4 has no password and hides its field; drop a
+                // password from another scheme so it cannot invalidate
+                // the entry unseen.
+                onChange(
+                  scheme === "socks4"
+                    ? {
+                        ...entry,
+                        scheme,
+                        password_source: "inline",
+                        password: "",
+                        password_env: "",
+                        password_file: "",
+                      }
+                    : { ...entry, scheme }
+                );
+              }}
             >
               {schemes.map((s) => (
                 <MenuItem key={s} value={s}>

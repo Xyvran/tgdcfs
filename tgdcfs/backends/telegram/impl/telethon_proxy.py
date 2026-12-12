@@ -7,9 +7,9 @@ TLS. This connection class opens the tunnel with the v2 API instead
 
 ``Connection._connect`` is private to Telethon. The override mirrors the
 base implementation closely and relies on ``_ip``, ``_port``, ``_proxy``,
-``_reader``, ``_writer``, ``_codec``, ``packet_codec`` and ``_init_conn``;
-``tests/tgdcfs/backends/telegram/impl/test_telethon_proxy.py`` fails if
-Telethon changes any of them.
+``_local_addr``, ``_reader``, ``_writer``, ``_codec``, ``packet_codec`` and
+``_init_conn``; ``TestTelethonHttpsProxy`` in ``tests/tgdcfs/net/test_tunnel.py``
+fails if Telethon changes any of them.
 """
 
 from __future__ import annotations
@@ -43,6 +43,14 @@ class ConnectionTcpFullHttpsProxy(ConnectionTcpFull):
             raise TypeError(
                 "ConnectionTcpFullHttpsProxy needs an https ProxyConfig as proxy"
             )
+        # Same local address forms as Telethon's base implementation.
+        local_addr = self._local_addr
+        if isinstance(local_addr, str):
+            local_addr = (local_addr, 0)
+        elif local_addr is not None and not (
+            isinstance(local_addr, tuple) and len(local_addr) == 2
+        ):
+            raise ValueError(f"Unknown local address format: {local_addr}")
         proxy = AsyncioProxyV2(
             proxy_type=ProxyType.HTTP,
             host=cfg.host,
@@ -56,6 +64,7 @@ class ConnectionTcpFullHttpsProxy(ConnectionTcpFull):
             dest_port=self._port,
             dest_ssl=ssl if isinstance(ssl, ssl_mod.SSLContext) else None,
             timeout=timeout or CONNECT_TIMEOUT,
+            local_addr=local_addr,
         )
         self._reader, self._writer = stream.reader, stream.writer
 

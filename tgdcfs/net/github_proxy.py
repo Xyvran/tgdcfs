@@ -13,6 +13,7 @@ session, created on first use, and never close it themselves.
 
 from __future__ import annotations
 
+import os
 import threading
 from typing import Any, Optional
 
@@ -59,6 +60,13 @@ def _shared_session(retry: Any, pool_size: int) -> requests.Session:
             session.auth = Requester.noopAuth
             # Only the config decides about proxies, not HTTPS_PROXY & co.
             session.trust_env = False
+            # trust_env=False also stops requests from reading the CA bundle
+            # variables, which PyGithub's own sessions honour. Keep them.
+            ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
+                "CURL_CA_BUNDLE"
+            )
+            if ca_bundle:
+                session.verify = ca_bundle
             session.proxies = requests_proxies(_proxy)
             adapter = requests_adapter(
                 _proxy,
