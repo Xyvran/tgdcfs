@@ -1,6 +1,7 @@
 // Shared shapes of the config generator's form state.
 
 import { EncryptionConfig } from "./components/EncryptionField";
+import { ProxySettings, defaultProxySettings } from "./proxy";
 
 export type Backend = "telegram" | "discord";
 
@@ -161,6 +162,8 @@ export interface ConfigData {
     cache: CacheConfig;
     listing: ListingConfig;
   };
+  // The top-level ``proxy`` block.
+  proxy: ProxySettings;
 }
 
 export const newFilesystem = (
@@ -260,6 +263,7 @@ export const defaultConfig = (): ConfigData => ({
       chunk_size: 65536,
     },
   },
+  proxy: defaultProxySettings(),
 });
 
 export const isValidDirectoryName = (name: string): boolean => {

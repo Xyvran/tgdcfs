@@ -32,6 +32,7 @@ from tgdcfs.crypto.path_names import (
     encrypt_path_name,
     is_encrypted_path_name,
 )
+from tgdcfs.net.github_proxy import install_github_proxy
 
 
 def _encrypt_component(key: bytes, name: str) -> str:
@@ -78,6 +79,7 @@ def main() -> int:
         print("no github_repo metadata backend configured.")
         return 1
 
+    install_github_proxy(cfg.proxy.github)
     repo = Github(gh_repo_cfg.access_token).get_repo(gh_repo_cfg.repo)
     branch = gh_repo_cfg.commit
 

@@ -62,6 +62,8 @@ command line and `sshfs` work against the SFTP interface as well.
   distributed to every store in parallel (see below)
 * **Optional multi-source downloads**: one download pulls pieces from
   the primary and every mirror at once (see below)
+* **Optional proxies** for Telegram (SOCKS, HTTP(S), MTProxy), Discord and
+  GitHub, one per service (see below)
 
 
 ## SFTP interface
@@ -877,6 +879,67 @@ affected and always covers every version.
 
 `scripts/measure_transfer.py` shows what the piece-level parallelism is
 worth against a simulated link, without needing a channel.
+
+## Proxy
+
+The optional top-level `proxy` block sends the outbound traffic of each
+service through a proxy: Telegram (bots, the optional account and the extra
+transfer connections), Discord (API, gateway and attachment downloads) and
+GitHub (the `github_repo` metadata backend). Without the block every
+connection is direct.
+
+```yaml
+proxy:
+  default: socks5h://user:pass@proxy.example:1080   # every service without its own entry
+  telegram: mtproto://mt.example:443?secret=dd0123456789abcdef0123456789abcdef
+  discord: https://user@proxy.example:3129
+  github: none                                      # direct, also with a default
+```
+
+A value is a URL `scheme://[user[:password]@]host:port`, `none` for a
+direct connection, or a mapping when the password should not be in the
+file or the proxy's certificate needs special handling:
+
+```yaml
+proxy:
+  discord:
+    url: https://user@proxy.example:3129
+    password_env: TGDCFS_PROXY_PASSWORD   # or password / password_file
+    ca_file: /etc/tgdcfs/proxy-ca.pem     # https only: a private CA for the proxy
+    verify: true                          # https only: false for tests (logged as a warning)
+```
+
+| Scheme    | Telegram (Telethon) | Telegram (Pyrofork) | Discord | GitHub |
+|-----------|:-------------------:|:-------------------:|:-------:|:------:|
+| `socks5`  | yes                 | yes                 | yes     | yes    |
+| `socks5h` | yes                 | yes                 | yes     | yes    |
+| `socks4`  | yes                 | yes                 | yes     | yes    |
+| `http`    | yes                 | yes                 | yes     | yes    |
+| `https`   | yes                 | no                  | yes     | yes    |
+| `mtproto` | yes                 | no                  | -       | -      |
+
+* `socks5h` lets the proxy resolve host names, `socks5` resolves them
+  locally. Telegram is reached by IP address, so both behave the same there.
+* `https` means TLS to the proxy itself (HTTP CONNECT over TLS). The
+  proxy's certificate is checked against the system trust store, or
+  `ca_file`; the TLS of the service behind it is checked as always.
+* `mtproto` is Telegram's own MTProxy and only valid under
+  `proxy.telegram`. The secret is hex or base64; plain secrets and `dd`
+  secrets (randomized padding) work. Fake-TLS secrets (starting with `ee`)
+  are not supported and rejected at startup. A link as Telegram hands it
+  out (`https://t.me/proxy?server=...&port=...&secret=...` or
+  `tg://proxy?...`) can be pasted as the value, and the secret can come
+  from `secret_env` or `secret_file`. MTProxy servers are often slower
+  than a direct connection.
+* `https` and `mtproto` for Telegram need `lib: telethon` (the default).
+  With `lib: pyrogram` the config is rejected at startup.
+* The proxy settings are checked at startup, before any connection is
+  made. The log names the proxy of each service with the password masked
+  (`Discord: using proxy https://user:***@proxy.example:3129`), and a
+  login that fails through a proxy says so.
+* There is no fallback to a direct connection when the proxy is down.
+* `HTTPS_PROXY`, `ALL_PROXY` and similar environment variables are not
+  used; only the `proxy` block counts.
 
 ## Large folders
 

@@ -1,8 +1,13 @@
 """Logins and store construction for the Telegram backend."""
 
+import asyncio
 import logging
 
+from python_socks import ProxyError
+
 from tgdcfs.config import Config, StoreConfig
+from tgdcfs.errors import TechnicalError
+from tgdcfs.net.proxy import is_proxy_network_error
 
 from .impl import pyrogram, telethon
 from .interface import TDLibApi
@@ -13,6 +18,24 @@ logger = logging.getLogger(__name__)
 
 async def login(config: Config) -> TDLibApi:
     """Log the configured bots (and the optional user account) in."""
+    proxy = config.proxy.telegram
+    if proxy is None:
+        return await _login(config)
+    try:
+        return await _login(config)
+    except (OSError, asyncio.TimeoutError, ProxyError) as ex:
+        # Only network failures can come from the proxy; config, auth and
+        # file errors (such as an unreadable session file) pass through
+        # unchanged. The library's own error rarely says that a proxy was
+        # involved.
+        if not is_proxy_network_error(ex):
+            raise
+        raise TechnicalError(
+            f"Telegram login through proxy {proxy.masked()} failed: {ex}"
+        ) from ex
+
+
+async def _login(config: Config) -> TDLibApi:
     if config.telegram.lib == "pyrogram":
         return TDLibApi(
             account=(

@@ -13,6 +13,7 @@ import {
   EncryptionConfig,
   PassphraseSource,
 } from "./components/EncryptionField";
+import { proxySettingsFromYaml } from "./proxy";
 import {
   CACHE_DEFAULTS,
   CacheConfig,
@@ -455,6 +456,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgdcfs",
     "tgfs",
     "telegram",
+    "proxy",
   ]);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
@@ -591,6 +593,8 @@ export const importConfig = (text: string): ImportedConfig => {
     config.tgdcfs.encryption,
     notes
   );
+
+  config.proxy = proxySettingsFromYaml(doc.proxy, (line) => notes.add(line));
 
   return {
     config,

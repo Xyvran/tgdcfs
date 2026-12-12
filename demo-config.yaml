@@ -27,6 +27,20 @@ backends:
   #   max_file_size_bytes: 10000000
   #   delete_messages_on_remove: false
 
+# Optional outbound proxies, one per service, plus a default for all of
+# them. Schemes: socks5, socks5h, socks4, http, https (TLS to the proxy)
+# and, for Telegram with lib: telethon only, mtproto (MTProxy, plain or dd
+# secret, or a pasted t.me/proxy link). "none" connects directly, also
+# when a default is set. A mapping takes the password or secret from an
+# environment variable or a file; see "Proxy" in the README.
+# proxy:
+#   default: socks5h://user:pass@proxy.example:1080
+#   telegram: mtproto://mt.example:443?secret=dd0123456789abcdef0123456789abcdef
+#   discord:
+#     url: https://user@proxy.example:3129
+#     password_env: TGDCFS_PROXY_PASSWORD
+#   github: none
+
 # Stores: one channel of one backend, under a name of your choosing. The
 # name is only used in this file; the metadata refers to a store by
 # ``<backend prefix>:<channel>`` (here ``tg:tgdcfsdemo``), so renaming a

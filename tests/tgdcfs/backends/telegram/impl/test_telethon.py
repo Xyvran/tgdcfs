@@ -19,6 +19,7 @@ from tgdcfs.backends.telegram.impl.telethon import (
 from tgdcfs.config import TransferConfig
 from tgdcfs.config import Config, TelegramConfig, BotConfig, AccountConfig
 from tgdcfs.errors import TechnicalError, UnDownloadableMessage
+from tgdcfs.net.proxy import ProxiesConfig
 from tgdcfs.utils.chunk_cache import ChunkCache
 from tgdcfs.utils.message_cache import global_message_cache
 from tgdcfs.reqres import (
@@ -889,6 +890,7 @@ class TestLoginAsAccount:
     def mock_config(self, mocker):
         config = mocker.Mock(spec=Config)
         config.telegram = mocker.Mock(spec=TelegramConfig)
+        config.proxy = ProxiesConfig()
         config.telegram.account = mocker.Mock(spec=AccountConfig)
         config.telegram.account.session_file = "/path/to/account.session"
         config.telegram.api_id = 12345
@@ -899,6 +901,7 @@ class TestLoginAsAccount:
     async def test_login_as_account_no_account_config(self, mocker):
         config = mocker.Mock(spec=Config)
         config.telegram = mocker.Mock(spec=TelegramConfig)
+        config.proxy = ProxiesConfig()
         config.telegram.account = None
 
         with pytest.raises(TechnicalError, match="Account configuration is missing"):
@@ -1071,6 +1074,7 @@ class TestLoginAsBots:
     def mock_config(self, mocker):
         config = mocker.Mock(spec=Config)
         config.telegram = mocker.Mock(spec=TelegramConfig)
+        config.proxy = ProxiesConfig()
         config.telegram.api_id = 12345
         config.telegram.api_hash = "test_api_hash"
         config.telegram.bot = mocker.Mock(spec=BotConfig)
@@ -1083,6 +1087,7 @@ class TestLoginAsBots:
     def mock_config_single_token(self, mocker):
         config = mocker.Mock(spec=Config)
         config.telegram = mocker.Mock(spec=TelegramConfig)
+        config.proxy = ProxiesConfig()
         config.telegram.api_id = 12345
         config.telegram.api_hash = "test_api_hash"
         config.telegram.bot = mocker.Mock(spec=BotConfig)

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import socket
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
@@ -29,6 +30,7 @@ import discord
 from discord.utils import snowflake_time
 
 from tgdcfs.errors import MessageNotFound, TechnicalError
+from tgdcfs.net.proxy import ProxyConfig, aiohttp_connector, is_proxy_network_error
 from tgdcfs.reqres import Document, MessageResp
 
 logger = logging.getLogger(__name__)
@@ -87,16 +89,23 @@ def is_transient(ex: Exception) -> bool:
 class DiscordBotAPI:
     """One logged-in bot, addressing channels by id."""
 
-    def __init__(self, bot: discord.Client, name: str = "discord-bot"):
+    def __init__(
+        self,
+        bot: discord.Client,
+        name: str = "discord-bot",
+        proxy: Optional[ProxyConfig] = None,
+    ):
         self._bot = bot
         self.name = name
+        # CDN downloads use their own session, so they need the proxy too.
+        self._proxy = proxy
         self._http: Optional[aiohttp.ClientSession] = None
 
     # -- plumbing ----------------------------------------------------------
 
     async def _session(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
-            self._http = aiohttp.ClientSession()
+            self._http = aiohttp.ClientSession(connector=aiohttp_connector(self._proxy))
         return self._http
 
     async def _channel(self, channel_id: int) -> Any:
@@ -335,17 +344,19 @@ async def login_as_bot(
     token: str,
     max_attempts: int = LOGIN_MAX_ATTEMPTS,
     retry_interval: float = LOGIN_RETRY_INTERVAL,
+    proxy: Optional[ProxyConfig] = None,
 ) -> discord.Client:
     """Log a bot in and wait until its gateway session is ready.
 
     Transient failures (Discord answering 5xx, connection errors) are
     retried with backoff; anything else, notably an invalid token, is
     raised at once. A failed attempt closes its client so no session
-    is left open.
+    is left open. With ``proxy`` the API, the gateway and every retry go
+    through it; errors then name the (masked) proxy.
     """
     last: Optional[Exception] = None
     for attempt in range(1, max_attempts + 1):
-        bot = _new_bot()
+        bot = _new_bot(proxy)
         try:
             await bot.login(token)
             await _connect(bot)
@@ -353,6 +364,10 @@ async def login_as_bot(
         except Exception as ex:
             await bot.close()
             if not is_transient(ex):
+                if proxy is not None and is_proxy_network_error(ex):
+                    raise TechnicalError(
+                        f"Discord login through proxy {proxy.masked()} failed: {ex}"
+                    ) from ex
                 raise
             last = ex
             if attempt == max_attempts:
@@ -363,17 +378,27 @@ async def login_as_bot(
                 f"attempt {attempt}/{max_attempts}, retrying in {delay:.0f}s"
             )
             await asyncio.sleep(delay)
+    via = f" through proxy {proxy.masked()}" if proxy is not None else ""
     raise TechnicalError(
-        f"Discord login failed after {max_attempts} attempts: {last}"
+        f"Discord login{via} failed after {max_attempts} attempts: {last}"
     ) from last
 
 
-def _new_bot() -> discord.Client:
+def _new_bot(proxy: Optional[ProxyConfig] = None) -> discord.Client:
     intents = discord.Intents.default()
     intents.message_content = True
     intents.guilds = True
 
-    bot = discord.Client(intents=intents)
+    # discord.py uses the session behind this connector for the REST API
+    # and the gateway websocket alike, and closes it with the client.
+    # discord.py's own connector has no connection cap (limit=0) and forces
+    # IPv4 ("discord does not support ipv6"); keep both. family only matters
+    # where the target is resolved locally (socks4, socks5).
+    connector = aiohttp_connector(proxy, limit=0, family=socket.AF_INET)
+    if connector is not None:
+        bot = discord.Client(intents=intents, connector=connector)
+    else:
+        bot = discord.Client(intents=intents)
 
     @bot.event
     async def on_ready():

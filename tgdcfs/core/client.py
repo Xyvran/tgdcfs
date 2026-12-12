@@ -173,7 +173,7 @@ class Client:
             )
 
             metadata_repo = GithubRepoMetadataRepository(
-                github_repo_config, name_key=path_name_key
+                github_repo_config, name_key=path_name_key, proxy=config.proxy.github
             )
 
         write_back = filesystem.write_ack == "cache" and cache is not None

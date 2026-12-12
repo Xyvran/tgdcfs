@@ -7,6 +7,7 @@ from typing import Dict, List, Literal, Optional, Self, TypedDict
 import yaml
 
 from tgdcfs.backends import BACKEND_NAMES, BACKEND_PREFIXES, make_store_key
+from tgdcfs.net.proxy import ProxiesConfig
 
 logger = logging.getLogger(__name__)
 
@@ -1265,6 +1266,7 @@ class Config:
         filesystems:
           <name>: {primary: <store>, mirrors: [<store>], metadata: {...}}
         tgdcfs: {...}
+        proxy: {...}        # optional, see tgdcfs/net/proxy.py
 
     The tgfs layout (``telegram.private_file_channel``, ``tgfs.metadata``
     keyed by channel, ``telegram.redundancy``) is translated on load.
@@ -1275,6 +1277,7 @@ class Config:
     stores: Dict[str, StoreConfig] = field(default_factory=dict)
     filesystems: Dict[str, FilesystemConfig] = field(default_factory=dict)
     discord: Optional[DiscordConfig] = None
+    proxy: ProxiesConfig = field(default_factory=ProxiesConfig)
 
     def filesystem_for_store(self, store_name: str) -> Optional[FilesystemConfig]:
         """The file system whose primary is ``store_name``."""
@@ -1342,6 +1345,7 @@ class Config:
             else None
         )
         app = TGFSConfig.from_dict(app_data)
+        proxy = ProxiesConfig.from_dict(data.get("proxy"), telegram_lib=telegram.lib)
 
         if "stores" in data or "filesystems" in data:
             if telegram.private_file_channel:
@@ -1384,6 +1388,7 @@ class Config:
             stores=stores,
             filesystems=filesystems,
             discord=discord,
+            proxy=proxy,
         )
 
 
