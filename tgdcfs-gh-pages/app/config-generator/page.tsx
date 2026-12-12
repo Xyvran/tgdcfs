@@ -34,9 +34,11 @@ import { FieldRow } from "./components/FieldRow";
 import { FilesystemField } from "./components/FilesystemField";
 import { FormSection } from "./components/FormSection";
 import { LoadConfigButton } from "./components/LoadConfigButton";
+import { ProxyField } from "./components/ProxyField";
 import { StoreField } from "./components/StoreField";
 import { UserField } from "./components/UserField";
 import { importConfig } from "./config-import";
+import { ProxySettings, proxySettingsToYaml } from "./proxy";
 import {
   CACHE_DEFAULTS,
   CacheConfig,
@@ -78,6 +80,7 @@ type ConfigUpdatePaths = {
   "tgdcfs.encryption": EncryptionConfig;
   "tgdcfs.cache": CacheConfig;
   "tgdcfs.listing": ListingConfig;
+  proxy: ProxySettings;
 };
 
 const generateRandomSecret = (): string => {
@@ -147,6 +150,8 @@ export default function ConfigGenerator() {
         newConfig.tgdcfs.cache = value as CacheConfig;
       } else if (path === "tgdcfs.listing") {
         newConfig.tgdcfs.listing = value as ListingConfig;
+      } else if (path === "proxy") {
+        newConfig.proxy = value as ProxySettings;
       }
 
       setConfig(newConfig);
@@ -661,6 +666,10 @@ export default function ConfigGenerator() {
           return block;
         })(),
       },
+      ...(() => {
+        const proxy = proxySettingsToYaml(config.proxy, config.telegram.lib);
+        return proxy ? { proxy } : {};
+      })(),
     };
 
     return yaml.dump(configForYaml, { indent: 2 });
@@ -1809,6 +1818,22 @@ export default function ConfigGenerator() {
                   </Typography>
                 </>
               )}
+            </FormSection>
+
+            <FormSection title="Proxy (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                Sends the outbound traffic of Telegram, Discord and the GitHub
+                metadata backend through a proxy, one per service or a shared
+                default. SOCKS4, SOCKS5 and HTTP(S) proxies work for every
+                service; MTProxy is for Telegram only. Without this block every
+                connection is direct, and HTTPS_PROXY and similar variables are
+                not used.
+              </Typography>
+              <ProxyField
+                settings={config.proxy}
+                telegramLib={config.telegram.lib}
+                onChange={(proxy) => updateConfig("proxy", proxy)}
+              />
             </FormSection>
           </Paper>
         </Box>

@@ -18,6 +18,16 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- Outbound proxies, one per service (#17). The new optional top-level
+  `proxy` block names a proxy for Telegram, Discord and the GitHub metadata
+  backend, plus a `default` for all of them: `socks5`, `socks5h`, `socks4`,
+  `http` and `https` (TLS to the proxy) for every service, and MTProxy
+  (`mtproto`, plain and `dd` secrets, also as a pasted `t.me/proxy` link)
+  for Telegram. Passwords and secrets can come from an environment
+  variable or a file. Telegram's extra transfer connections, Discord's
+  gateway and CDN downloads go through the proxy as well. `https` and
+  MTProxy for Telegram need `lib: telethon`. The config generator has a
+  new "Proxy" section. See "Proxy" in the README.
 - Backfill runs survive a restart. The run is kept in
   `backfill_state.json` in the data directory (written atomically, like
   the replication queue): the descriptors it has read and the outcome of

@@ -9,6 +9,7 @@ interface PasswordFieldProps {
   onChange: (value: string) => void;
   helperText?: string;
   required?: boolean;
+  error?: boolean;
   width?: string | number;
 }
 
@@ -18,6 +19,7 @@ export function PasswordField({
   onChange, 
   helperText, 
   required = false,
+  error = false,
   width = 300 
 }: PasswordFieldProps) {
   const [showPassword, setShowPassword] = useState(false);
@@ -31,6 +33,7 @@ export function PasswordField({
       onChange={(e) => onChange(e.target.value)}
       helperText={helperText}
       required={required}
+      error={error}
       InputProps={{
         endAdornment: (
           <InputAdornment position="end">

@@ -1,6 +1,8 @@
-# Proxy support (plan)
+# Proxy support
 
-Status: proposal, not implemented. Tracks issue #17.
+Status: implemented (issue #17). The sections below are the plan as it
+was written; "Deviations from the plan" at the end lists what changed
+during the implementation.
 
 ## Goal
 
@@ -317,3 +319,21 @@ on its own. Telethon-specific connection classes live in
 - MTProxy fake-TLS (`ee`) secrets are common on public proxies. Supporting
   them means implementing the fake-TLS handshake ourselves, since Telethon
   1.x does not have it. Worth a separate issue if someone needs it.
+
+## Deviations from the plan
+
+- **Discord:** every scheme goes through an `aiohttp_socks.ProxyConnector`,
+  `http` and `https` included. aiohttp's own `proxy=` checks the proxy's
+  certificate with the same TLS context as Discord's, so `ca_file` and
+  `verify: false` would have leaked into the connection to Discord.
+- **GitHub, `https`:** `requests` has no setting for the proxy's
+  certificate; the session mounts an adapter that passes
+  `proxy_ssl_context` to urllib3.
+- **Telethon pin:** not pinned to 1.40.x. The guard test
+  (`tests/tgdcfs/net/test_tunnel.py`) checks the private interface the
+  https connection class builds on, and the tunnel test runs it against a
+  local TLS proxy, so an incompatible Telethon release fails the test suite
+  instead of production.
+- **Config generator:** entries the form marks as invalid are left out of
+  the generated YAML, as incomplete stores are.
+
