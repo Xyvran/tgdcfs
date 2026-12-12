@@ -430,7 +430,9 @@ class LocalCache:
         self.config = config
         self.directory = directory or config.directory
         self._entries: Dict[str, CacheEntry] = {}
-        self._last_refusal_log = 0.0
+        # -inf, not 0.0: time.monotonic() may start near zero after a
+        # host boot, which would swallow the first warning for a minute.
+        self._last_refusal_log = float("-inf")
         self.hits = 0
         self.misses = 0
         self.last_sweep: Optional[float] = None

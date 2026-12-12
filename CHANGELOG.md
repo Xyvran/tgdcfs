@@ -119,6 +119,10 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- The first "not caching" warning of the local cache is no longer
+  swallowed when the host booted less than a minute before; the
+  once-a-minute throttle counted from the system's monotonic clock
+  starting at zero.
 - Two in-memory lists no longer grow with the uptime. Finished upload and
   backfill tasks were kept until a restart; they are now dropped after 24
   hours, and at most the 500 most recent are kept, so a large backfill

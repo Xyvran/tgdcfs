@@ -426,6 +426,19 @@ class TestBudget:
         assert len(warnings) == 1
         assert cache.stats()["entries"] == 0
 
+    async def test_the_first_refusal_is_warned_right_after_a_host_boot(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """time.monotonic() counts from the boot on Linux: a host up for
+        less than the throttle interval must still log the first refusal."""
+        cache = make_cache(tmp_path, max_file_size_mb=1)
+        monkeypatch.setattr(time, "monotonic", lambda: 5.0)
+
+        with caplog.at_level("WARNING", logger="tgdcfs.core.local_cache"):
+            assert cache.open_staging("fs", "huge", 2 * 1024 * 1024) is None
+
+        assert "exceed max_file_size" in caplog.text
+
     async def test_versions_above_the_file_limit_are_not_staged(self, tmp_path):
         cache = make_cache(tmp_path, max_file_size_mb=1)
         assert cache.open_staging("fs", "huge", 2 * 1024 * 1024) is None
