@@ -451,9 +451,7 @@ class TestFinishedTaskPruning:
         task_id = await store.add_task(TaskType.UPLOAD, f"/test/{name}", name)
         await store.update_task_progress(task_id, status=status)
         task = await store.get_task(task_id)
-        task.updated_at = (
-            utcnow() - datetime.timedelta(hours=age_hours)
-        ).isoformat()
+        task.updated_at = (utcnow() - datetime.timedelta(hours=age_hours)).isoformat()
         return task_id
 
     @pytest.mark.asyncio
@@ -477,8 +475,7 @@ class TestFinishedTaskPruning:
         store = TaskStore()
         # Oldest first, so the first two are the ones over the cap.
         ids = [
-            await self._finished(store, f"f{i}.txt", age_hours=5 - i)
-            for i in range(5)
+            await self._finished(store, f"f{i}.txt", age_hours=5 - i) for i in range(5)
         ]
 
         await store.add_task(TaskType.UPLOAD, "/test/new.txt", "new.txt")
