@@ -55,7 +55,7 @@ class PinnedMessageMetadataRepository(IMetaDataRepository):
         if not self.metadata:
             raise MetadataNotInitialized()
 
-        data = self.metadata.to_dict()
+        data = self._serialize()
         if self.generation is not None:
             # Next to the tree, so blob and stamp can never disagree.
             # Readers that do not know the key ignore it.

@@ -1,6 +1,7 @@
 // Shared shapes of the config generator's form state.
 
 import { EncryptionConfig } from "./components/EncryptionField";
+import { MetadataForm, defaultMetadata } from "./metadata";
 import { ProxySettings, defaultProxySettings } from "./proxy";
 
 export type Backend = "telegram" | "discord";
@@ -12,7 +13,7 @@ export interface StoreConfig {
   channel: string;
 }
 
-export type MetadataType = "pinned_message" | "github_repo";
+export type { MetadataType } from "./metadata";
 export type MirrorMode = "auto" | "forward" | "reupload";
 export type SyncMode = "inline" | "background" | "tee";
 // When a write is answered: once the primary store has it, or once the
@@ -32,14 +33,7 @@ export interface FilesystemConfig {
   read_parallel: boolean;
   read_sources: string[];
   allow_shared_store: boolean;
-  metadata: {
-    type: MetadataType;
-    github_repo: {
-      repo: string;
-      commit: string;
-      access_token: string;
-    };
-  };
+  metadata: MetadataForm;
 }
 
 export interface DiscordConfig {
@@ -180,10 +174,7 @@ export const newFilesystem = (
   read_parallel: false,
   read_sources: [],
   allow_shared_store: false,
-  metadata: {
-    type: "pinned_message",
-    github_repo: { repo: "", commit: "master", access_token: "" },
-  },
+  metadata: defaultMetadata(),
 });
 
 // The form as it opens: one Telegram store, one file system on it, and

@@ -1,6 +1,6 @@
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, Iterator, List, Optional
+from typing import Callable, Dict, Iterable, Iterator, List, Optional
 
 from tgdcfs.core.model import (
     MetadataGeneration,
@@ -128,6 +128,26 @@ class IMetaDataRepository(metaclass=ABCMeta):
     # ``apply_snapshot``.
     generation: Optional[MetadataGeneration] = None
 
+    # Whether the tree objects of this backend write every change through
+    # to it themselves (``github_repo``). Such a tree can only be served
+    # while this backend is the writer; every other backend works on plain
+    # directories and writes them on ``push``.
+    owns_tree: bool = False
+
+    # Applied to every serialized tree this backend writes or exports.
+    # Per-directory routing uses it to leave out the subtrees that other
+    # backends hold.
+    snapshot_filter: Optional[Callable[[dict], dict]] = None
+
+    def _serialize(self) -> dict:
+        """The tree as written to the backend, filter applied."""
+        if not self.metadata:
+            raise MetadataNotInitialized()
+        data = self.metadata.to_dict()
+        if self.snapshot_filter is not None:
+            data = self.snapshot_filter(data)
+        return data
+
     async def read_generation(self) -> Optional[MetadataGeneration]:
         """The stamp stored in the backend; ``None`` when it holds none
         (never replicated, or written before stamps existed)."""
@@ -144,9 +164,30 @@ class IMetaDataRepository(metaclass=ABCMeta):
 
     async def export_snapshot(self) -> dict:
         """The whole tree, serialized, stats included."""
-        if not self.metadata:
-            raise MetadataNotInitialized()
-        return self.metadata.to_dict()
+        return self._serialize()
+
+    async def close(self) -> None:
+        """Finish pending background writes; called on shutdown."""
+
+    def status(self) -> Optional[dict]:
+        """State of the replication for the management API; ``None``
+        for a single backend."""
+        return None
+
+    # -- structural changes --------------------------------------------------
+
+    def check_removable(self, directory: TGFSDirectory) -> None:
+        """Raise when ``directory`` may not be deleted or moved away."""
+
+    async def move_dir(
+        self,
+        directory: TGFSDirectory,
+        to_parent: TGFSDirectory,
+        name: Optional[str] = None,
+    ) -> TGFSDirectory:
+        """Re-parent ``directory``; returns the directory at its new place."""
+        await directory.move_to_async(to_parent, name)
+        return directory
 
     async def apply_snapshot(
         self, snapshot: dict, generation: MetadataGeneration

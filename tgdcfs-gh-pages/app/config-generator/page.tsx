@@ -38,6 +38,7 @@ import { ProxyField } from "./components/ProxyField";
 import { StoreField } from "./components/StoreField";
 import { UserField } from "./components/UserField";
 import { importConfig } from "./config-import";
+import { metadataToYaml, usesPinnedMessage } from "./metadata";
 import { ProxySettings, proxySettingsToYaml } from "./proxy";
 import {
   CACHE_DEFAULTS,
@@ -380,25 +381,6 @@ export default function ConfigGenerator() {
     updateConfig("filesystems", filesystems);
   };
 
-  const updateFilesystemGitHubRepo = (
-    index: number,
-    field: keyof FilesystemConfig["metadata"]["github_repo"],
-    value: string
-  ) => {
-    const filesystems = [...config.filesystems];
-    filesystems[index] = {
-      ...filesystems[index],
-      metadata: {
-        ...filesystems[index].metadata,
-        github_repo: {
-          ...filesystems[index].metadata.github_repo,
-          [field]: value,
-        },
-      },
-    };
-    updateConfig("filesystems", filesystems);
-  };
-
   const getFilesystemNameErrors = (index: number): string[] => {
     const errors: string[] = [];
     const name = config.filesystems[index].name;
@@ -473,10 +455,7 @@ export default function ConfigGenerator() {
         read_parallel?: boolean;
         read_sources?: string[];
         allow_shared_store?: boolean;
-        metadata: {
-          type: string;
-          github_repo?: { repo: string; commit: string; access_token: string };
-        };
+        metadata: Record<string, unknown>;
       };
     } = {};
     config.filesystems
@@ -512,18 +491,13 @@ export default function ConfigGenerator() {
               }
             : {}),
           ...(writeBack ? { write_ack: "cache" } : {}),
-          metadata: {
-            type: fs.metadata.type,
-            ...(fs.metadata.type === "github_repo"
-              ? { github_repo: fs.metadata.github_repo }
-              : {}),
-          },
+          metadata: metadataToYaml(fs.metadata),
         };
       });
 
     const pinnedOnTelegram = config.filesystems.some(
       (fs) =>
-        fs.metadata.type === "pinned_message" &&
+        usesPinnedMessage(fs.metadata) &&
         config.stores.find((s) => s.name === fs.primary)?.backend === "telegram"
     );
 
@@ -818,9 +792,6 @@ export default function ConfigGenerator() {
                   stores={config.stores}
                   onUpdate={(field, value) =>
                     updateFilesystem(index, field, value)
-                  }
-                  onUpdateGitHubRepo={(field, value) =>
-                    updateFilesystemGitHubRepo(index, field, value)
                   }
                   onDelete={
                     config.filesystems.length > 1

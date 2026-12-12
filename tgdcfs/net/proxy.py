@@ -1,18 +1,19 @@
 """Outbound proxies, one per external service.
 
 The ``proxy`` block of the configuration names a proxy for Telegram,
-Discord and GitHub, plus an optional default for all three::
+Discord, GitHub and GitLab, plus an optional default for all of them::
 
     proxy:
       default: socks5h://user:pass@proxy.example:1080
       telegram: mtproto://proxy.example:443?secret=dd...
       discord: https://proxy.example:3129
       github: none
+      gitlab: http://proxy.example:3128
 
 This module parses that block into :class:`ProxyConfig` values and turns
 them into what each library expects. The libraries differ a lot (Telethon
 and Pyrofork take dicts in their own shapes, discord.py an aiohttp
-connector, PyGithub a ``requests`` session), so the backends only call the
+connector, PyGithub and python-gitlab a ``requests`` session), so the backends only call the
 helpers here and never parse a proxy themselves.
 
 Standard environment variables such as ``HTTPS_PROXY`` are deliberately
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 Scheme = Literal["socks4", "socks5", "socks5h", "http", "https", "mtproto"]
 
 SCHEMES: Tuple[str, ...] = ("socks4", "socks5", "socks5h", "http", "https", "mtproto")
-SERVICES: Tuple[str, ...] = ("telegram", "discord", "github")
+SERVICES: Tuple[str, ...] = ("telegram", "discord", "github", "gitlab")
 
 # Values that mean "connect directly", also to opt one service out of
 # ``default``.
@@ -122,6 +123,7 @@ class ProxiesConfig:
     telegram: Optional[ProxyConfig] = None
     discord: Optional[ProxyConfig] = None
     github: Optional[ProxyConfig] = None
+    gitlab: Optional[ProxyConfig] = None
 
     @classmethod
     def from_dict(
@@ -160,7 +162,7 @@ class ProxiesConfig:
             else:
                 resolved[service] = default
 
-        for service in ("discord", "github"):
+        for service in ("discord", "github", "gitlab"):
             proxy = resolved[service]
             if proxy is not None and proxy.scheme == "mtproto":
                 raise ValueError(
@@ -633,7 +635,7 @@ def aiohttp_connector(
     )
 
 
-# -- requests (GitHub) -------------------------------------------------------
+# -- requests (GitHub, GitLab) -------------------------------------------------------
 
 
 def requests_proxies(cfg: ProxyConfig) -> Dict[str, str]:

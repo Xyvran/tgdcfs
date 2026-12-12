@@ -1,7 +1,6 @@
 import asyncio
 import base64
 import datetime
-import hashlib
 import json
 import logging
 import time
@@ -18,11 +17,17 @@ from tgdcfs.core.model import (
     TGFSDirectory,
     TGFSMetadata,
 )
+from tgdcfs.core.repository.impl.metadata.git_layout import (
+    Layout,
+    blob_sha,
+    generation_content,
+    is_tree_file,
+    snapshot_layout,
+)
 from tgdcfs.core.repository.interface import IMetaDataRepository
 from tgdcfs.crypto.path_names import (
     PathNameEncryptionError,
     decrypt_path_name,
-    encrypt_path_name,
     is_encrypted_path_name,
 )
 from tgdcfs.errors import MetadataNotInitialized, TechnicalError
@@ -38,7 +43,7 @@ from .generation_file import (
     is_generation_file,
 )
 from .gh_directory import GithubConfig, GithubDirectory
-from .stats_file import STATS_COMMIT_PREFIX, STATS_FILE_NAME, is_stats_file
+from .stats_file import STATS_COMMIT_PREFIX, STATS_FILE_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -51,16 +56,14 @@ STATS_COMMIT_ATTEMPTS = 5
 STATS_COMMIT_BACKOFF = 1.0
 
 
-def _blob_sha(content: str) -> str:
-    """The git blob sha of ``content``, as GitHub will report it."""
-    data = content.encode()
-    # Git's object id, not a security measure.
-    return hashlib.sha1(
-        b"blob %d\0" % len(data) + data, usedforsecurity=False
-    ).hexdigest()
+_blob_sha = blob_sha
 
 
 class GithubRepoMetadataRepository(IMetaDataRepository):
+    # The tree is made of ``GithubDirectory`` objects that commit every
+    # change themselves.
+    owns_tree = True
+
     def __init__(
         self,
         config: GithubRepoConfig,
@@ -296,7 +299,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
 
     @staticmethod
     def _generation_content(generation: MetadataGeneration) -> str:
-        return json.dumps(generation.to_dict(), sort_keys=True) + "\n"
+        return generation_content(generation.to_dict())
 
     async def export_snapshot(self) -> dict:
         # The stats are read lazily, per folder; a snapshot without them
@@ -309,7 +312,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             raise TechnicalError(
                 f"Could not read every stats file of {self._ghc.repo_name}"
             )
-        return self.metadata.to_dict()
+        return self._serialize()
 
     async def apply_snapshot(
         self, snapshot: dict, generation: MetadataGeneration
@@ -319,33 +322,8 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         await self._ghc.write(self._commit_layout, wanted, generation)
         self.generation = generation
 
-    def _snapshot_layout(self, snapshot: dict) -> dict[str, Optional[str]]:
-        """Repo path -> content of every file the snapshot needs; ``None``
-        is an empty file (``.gitkeep`` or a file ref)."""
-        layout: dict[str, Optional[str]] = {}
-        key = self._ghc.name_key
-
-        def stored(name: str) -> str:
-            return encrypt_path_name(key, name) if key is not None else name
-
-        def walk(directory: dict, path: str) -> None:
-            if path:
-                layout[GithubDirectory.join_path(path, ".gitkeep")] = None
-            stats: dict[str, dict] = {}
-            for fr in directory.get("files") or []:
-                segment = f"{stored(fr['name'])}.{int(fr['messageId'])}"
-                layout[GithubDirectory.join_path(path, segment)] = None
-                if fr.get("stat"):
-                    stats[str(int(fr["messageId"]))] = fr["stat"]
-            if stats:
-                layout[GithubDirectory.join_path(path, STATS_FILE_NAME)] = json.dumps(
-                    stats, sort_keys=True, separators=(",", ":")
-                )
-            for child in directory.get("children") or []:
-                walk(child, GithubDirectory.join_path(path, stored(child["name"])))
-
-        walk(snapshot["dir"], "")
-        return layout
+    def _snapshot_layout(self, snapshot: dict) -> Layout:
+        return snapshot_layout(snapshot, self._ghc.name_key)
 
     def _commit_layout(
         self, wanted: dict[str, Optional[str]], generation: MetadataGeneration
@@ -400,7 +378,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             for path, entry in existing.items():
                 if path in wanted:
                     continue
-                if "/" not in path and not self._is_tree_file(path):
+                if "/" not in path and not is_tree_file(path):
                     elements.append(
                         InputGitTreeElement(
                             path=path, mode=entry.mode, type="blob", sha=entry.sha
@@ -432,14 +410,6 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     f"Branch {self._ghc.commit} moved while applying a metadata "
                     f"snapshot ({ex.status}), retrying"
                 )
-
-    @staticmethod
-    def _is_tree_file(path: str) -> bool:
-        """Whether a root-level blob belongs to the file tree."""
-        if path == ".gitkeep" or is_stats_file(path) or is_generation_file(path):
-            return True
-        _, dot, message_id = path.rpartition(".")
-        return bool(dot) and message_id.isdigit()
 
     async def get(self) -> TGFSMetadata:
         # One call to read the repo head plus at most one to diff it against
@@ -656,6 +626,9 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
 
 
 def _iter_dirs(directory: TGFSDirectory) -> Iterable[TGFSDirectory]:
+    """``directory`` and its subfolders, without the subtrees of other
+    metadata routes mounted into it."""
     yield directory
     for child in directory.find_dirs():
-        yield from _iter_dirs(child)
+        if not getattr(child, "route_root", False):
+            yield from _iter_dirs(child)

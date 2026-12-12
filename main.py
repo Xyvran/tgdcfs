@@ -169,6 +169,10 @@ async def main():
         # (``listing.stat_in_metadata``).
         for client in clients.values():
             await client.file_api.stats.close()
+        # Metadata replicas still waiting for their next snapshot.
+        for client in clients.values():
+            if client.metadata_api is not None:
+                await client.metadata_api.close()
         if sweeper is not None:
             await sweeper.stop()
         if sftp_acceptor:

@@ -1,7 +1,6 @@
 import { Delete } from "@mui/icons-material";
 import {
   Box,
-  Button,
   Checkbox,
   Chip,
   FormControl,
@@ -15,7 +14,6 @@ import {
 } from "@mui/material";
 import {
   FilesystemConfig,
-  MetadataType,
   MirrorMode,
   StoreConfig,
   SyncMode,
@@ -23,6 +21,7 @@ import {
   needsReupload,
 } from "../types";
 import { ConfigTextField } from "./ConfigTextField";
+import { MetadataField } from "./MetadataField";
 
 interface FilesystemFieldProps {
   filesystem: FilesystemConfig;
@@ -30,10 +29,6 @@ interface FilesystemFieldProps {
   onUpdate: <K extends keyof FilesystemConfig>(
     field: K,
     value: FilesystemConfig[K]
-  ) => void;
-  onUpdateGitHubRepo: (
-    field: keyof FilesystemConfig["metadata"]["github_repo"],
-    value: string
   ) => void;
   onDelete?: () => void;
   nameErrors?: string[];
@@ -52,7 +47,6 @@ export function FilesystemField({
   filesystem,
   stores,
   onUpdate,
-  onUpdateGitHubRepo,
   onDelete,
   nameErrors = [],
   primaryErrors = [],
@@ -109,22 +103,6 @@ export function FilesystemField({
             </Typography>
           )}
         </FormControl>
-        <FormControl size="small" sx={{ minWidth: 200 }}>
-          <InputLabel>Metadata Type</InputLabel>
-          <Select
-            value={filesystem.metadata.type}
-            label="Metadata Type"
-            onChange={(e) =>
-              onUpdate("metadata", {
-                ...filesystem.metadata,
-                type: e.target.value as MetadataType,
-              })
-            }
-          >
-            <MenuItem value="pinned_message">Pinned Message</MenuItem>
-            <MenuItem value="github_repo">GitHub Repository</MenuItem>
-          </Select>
-        </FormControl>
         {onDelete && (
           <IconButton
             color="error"
@@ -137,59 +115,10 @@ export function FilesystemField({
         )}
       </Box>
 
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2, pl: 2 }}>
-        {filesystem.metadata.type === "pinned_message"
-          ? "The directory tree is kept as a JSON document pinned in the primary store and copied to every mirror. Never delete the pinned file or pin anything else. On a Discord primary the tree has to fit one attachment; use GitHub metadata for anything but small trees."
-          : "The directory tree is kept in a GitHub repository, so it survives even the loss of every store. Recommended whenever mirrors are configured."}
-      </Typography>
-
-      {filesystem.metadata.type === "github_repo" && (
-        <>
-          <Box
-            sx={{ display: "flex", alignItems: "flex-start", gap: 1, mb: 1 }}
-          >
-            <ConfigTextField
-              label="Repository"
-              value={filesystem.metadata.github_repo.repo}
-              onChange={(e) => onUpdateGitHubRepo("repo", e.target.value)}
-              helperText="Format: username/repository-name"
-              required
-              style={{ flex: 1 }}
-            />
-            <ConfigTextField
-              label="Commit/Branch"
-              value={filesystem.metadata.github_repo.commit}
-              onChange={(e) => onUpdateGitHubRepo("commit", e.target.value)}
-              width={200}
-            />
-          </Box>
-          <Box
-            sx={{ display: "flex", alignItems: "flex-start", gap: 1, mb: 2 }}
-          >
-            <ConfigTextField
-              label="Access Token"
-              value={filesystem.metadata.github_repo.access_token}
-              onChange={(e) =>
-                onUpdateGitHubRepo("access_token", e.target.value)
-              }
-              type="password"
-              required
-              style={{ flex: 1 }}
-            />
-            <Button
-              variant="outlined"
-              component="a"
-              size="large"
-              href="https://github.com/settings/personal-access-tokens/new"
-              target="_blank"
-              rel="noopener noreferrer"
-              sx={{ textTransform: "none" }}
-            >
-              Get Token
-            </Button>
-          </Box>
-        </>
-      )}
+      <MetadataField
+        metadata={filesystem.metadata}
+        onChange={(metadata) => onUpdate("metadata", metadata)}
+      />
 
       <Typography variant="subtitle2" sx={{ mb: 1 }}>
         Mirrors

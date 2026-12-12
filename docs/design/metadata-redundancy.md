@@ -1,9 +1,9 @@
 # Design: Metadata Redundancy (replicated metadata backends)
 
-Status: in progress. Step 1 (generation stamp, snapshot export/import in
-the existing backends) is implemented; steps 2–4 are planned. See the
-code for the authoritative behavior (`tgdcfs/core/model/generation.py`,
-`tgdcfs/core/repository/impl/metadata/`).
+Status: implemented (steps 1–4). See the code for the authoritative
+behavior (`tgdcfs/core/model/generation.py`,
+`tgdcfs/core/repository/impl/metadata/`: `replicated.py`, `routed.py`,
+`gitlab_repo.py`, `git_layout.py`, `factory.py`).
 
 ## Goal
 
@@ -18,8 +18,8 @@ This design lets a file system use several metadata backends at once:
 
 - **Redundancy:** two (`mirror`) or three (`triple`) backends hold the
   tree; any one of them is enough to serve the file system.
-- **Speed:** reads go to the fastest backend that holds the newest
-  state.
+- **Speed:** the tree is loaded from the fastest backend that holds the
+  newest state.
 - **Per-directory placement:** subtrees can live on different backend
   groups (e.g. `/Privat` triple-replicated, the rest mirrored).
 - **A third backend type:** `gitlab_repo`, for gitlab.com and
@@ -53,7 +53,7 @@ backend among those that hold it.
 - `writtenAt` (ms, UTC) and `writer` (backend name) are informational.
 - `pinned_message` keeps the stamp inside the metadata blob (key
   `generation`, ignored by older readers).
-- `github_repo` (and later `gitlab_repo`) keep it in
+- `github_repo` and `gitlab_repo` keep it in
   `.tgdcfs-generation.json` at the repo root. The tree loader skips it.
 - A backend without a stamp (written before this feature) counts as
   older than any stamped one.
@@ -85,10 +85,18 @@ The writer's stored stamp is therefore never behind a replica's. On a
 tie the writer is preferred, because it may already hold operations
 made after its last stamp.
 
-Flushes are debounced (`flush_interval`, default 5 s): a bulk upload of
-a thousand files is one replica commit, not a thousand. A replica that
-cannot be reached is retried from a persistent repair queue, like the
-content replication queue.
+Flushes are debounced (`flush_interval_seconds`, default 5): a bulk
+upload of a thousand files is one replica commit, not a thousand. A
+replica that fails a flush is marked as behind. Every
+`health_interval_seconds` (default 30) the backends are probed and a
+replica that is behind gets the current snapshot again, without bumping
+the generation. On shutdown a pending flush is written before the
+process exits.
+
+`github_repo` commits every operation itself (its directory objects own
+the tree). `pinned_message` and `gitlab_repo` keep plain directory
+objects in memory and write on `push()`; `gitlab_repo` writes one
+commit per push, diffed against the remote tree it last saw.
 
 ## Reading
 
@@ -99,43 +107,65 @@ content replication queue.
    download itself, which is kept and reused if that backend is chosen.
 2. Keep the backends with the highest generation.
 3. Load the tree from the fastest of them.
-4. Replicas found behind get the current snapshot from the repair
-   queue.
+   A `github_repo` writer always loads its own tree, because its
+   directory objects are what it commits through; when it is behind, it
+   is first caught up with the newest snapshot.
+4. Replicas found behind get the current snapshot right away.
+5. When no backend holds a stamp yet (an existing file system switched
+   to replication), the writer's tree is taken, or the largest replica
+   tree when the writer's is empty.
 
 **At runtime**
 
-Lazily loaded data (per-folder stats, directory dates) is requested
-from the current replicas as a hedged request: the two fastest by
-measured latency (moving average) are asked, the first answer wins and
-the other request is cancelled.
+The tree is served from memory. Latency is measured on every backend
+call (moving average) and is used to pick the fastest backend on the
+next load and to order promotion candidates. Lazily loaded per-folder
+stats are read from the writer. The manager API reports the state of
+every backend (`GET /api/filesystems`, field `metadata_replication`):
+role, generation, reachability, latency and the last error.
 
 ## Writer outage and automatic promotion
 
-- When the writer fails a write, the replica with the highest generation
-  is promoted for the running process. The tree in memory is the current
-  one, so nothing is reloaded. The first write after promotion bumps the
-  generation, so the new writer is ahead of the old one from then on.
-- When the old writer comes back, its stamp is lower. It is treated as a
-  lagging replica and receives the current snapshot. It is not used as
-  writer until the operator changes the config or it wins again on
-  generation.
-- Operations the old writer acknowledged after its last replica flush
-  are lost on promotion. The window is at most `flush_interval`.
+- A writer is given up when a push or a stamp write fails, or (for a
+  `github_repo` writer, which commits on its own) when two health
+  probes in a row fail. With `auto_promote: true` (default) the replica
+  that is least behind, with the highest generation and the lowest
+  latency, is promoted for the running process. The tree in memory is
+  the current one: the new writer gets it as a snapshot with a bumped
+  generation, so it is ahead of the old writer from then on.
+- The old writer becomes a replica that is behind and is repaired by
+  the health check once it answers again.
+- After a restart the configured writer is used again: it is caught up
+  with the newest snapshot first.
+- Operations that only the old writer held when it failed are lost.
+  The window is at most `flush_interval_seconds` for operations already
+  acknowledged, and none for the failed push itself, which the new
+  writer receives from memory.
 
 ## Per-directory routing
 
 ```yaml
 routes:
   "/":        [gh, pin]        # mirror
-  "/Privat":  [gl, gh, pin]    # triple
+  "/Privat":  [gl, gh2, pin2]  # triple
 ```
 
 - The longest matching prefix wins. The first backend of a route is that
   route's writer.
-- Each route is its own replicated repository; the root tree is
-  assembled from the routes (mount table).
+- Every backend belongs to exactly one route, and a "/" route is
+  required. A git repository or the pinned message can only hold one
+  tree; two routes need two repositories.
+- Each route is its own replicated repository. The root tree is
+  assembled from the routes like a mount table: the route's folder is
+  hung into its parent's tree, and the parent's snapshot omits it.
+  Writes to the parent skip the commit when nothing of its own subtree
+  changed.
+- An existing folder at a new, empty route is handed over: its content
+  becomes the route's first tree and is removed from the parent.
 - A move across two routes copies the file refs (not the data) into the
   target route and deletes them in the source.
+- A route folder, and every folder above it, cannot be moved, renamed
+  or deleted (`MetadataRouteProtected`, error code 19, HTTP 403).
 
 ## Configuration
 
@@ -149,17 +179,28 @@ filesystems:
         pin: {type: pinned_message}
         gh:  {type: github_repo, github_repo: {repo: user/meta, commit: main, access_token: ...}}
         gl:  {type: gitlab_repo, gitlab_repo: {url: https://gitlab.example.com, project: user/meta, branch: main, access_token: ...}}
-      redundancy: mirror        # single | mirror | triple
-      writer: gh
-      flush_interval: 5s
-      auto_promote: true
-      routes:                   # optional
-        "/":       [gh, pin]
-        "/Privat": [gl, gh, pin]
+      redundancy: mirror           # single (default) | mirror | triple
+      writer: gh                   # default: the first backend
+      flush_interval_seconds: 5    # default 5
+      health_interval_seconds: 30  # default 30
+      auto_promote: true           # default true
 ```
 
+With `routes` instead of `writer`, every route lists its backends and
+the first one is its writer; `redundancy` is then the minimum number of
+backends per route.
+
+`gitlab_repo` takes `project` (path or numeric id), `branch`,
+`access_token` (scope `api`; the commits API does not accept
+`write_repository` alone),
+`url` (default `https://gitlab.com`) and `ssl_verify` (default `true`;
+`false`, or the path of a CA bundle, for a self-hosted instance with
+its own certificate). A missing branch is created from the default
+branch on the first commit. Its traffic uses `proxy.gitlab`.
+
 The current form, `metadata: {type: ..., ...}`, keeps working. It is
-read as a single backend with `redundancy: single`.
+read as a single backend with `redundancy: single` and behaves exactly
+as before.
 
 ## Known limitations
 
@@ -168,8 +209,10 @@ read as a single backend with `redundancy: single`.
   `pinned_message` tree are not kept there. A git replica promoted to
   writer therefore resolves descriptors through the primary store only.
   This is the same behavior as a plain `github_repo` file system today.
-- Directory dates in a git replica come from its own git history (the
-  snapshot commit that created the folder), not from the writer.
+- Directory dates in a `github_repo` replica come from its own git
+  history (the snapshot commit that created the folder), not from the
+  writer. `gitlab_repo` does not store directory dates at all; folders
+  loaded from it carry the load time.
 - A snapshot of a very large git tree (one GitHub truncates) is refused
   rather than applied partially.
 
@@ -177,11 +220,10 @@ read as a single backend with `redundancy: single`.
 
 1. Generation stamp and snapshot export/import in `pinned_message` and
    `github_repo`. **Done.**
-2. `ReplicatedMetadataRepository`: config (`backends`, `redundancy`,
-   `writer`, `flush_interval`, `auto_promote`), startup read (newest
-   generation, then fastest), debounced flush, repair queue, automatic
-   promotion, web UI.
-3. `gitlab_repo` backend (python-gitlab, self-hosted via `url`). The
-   shared git layout (paths, name encryption, stats files, snapshot
-   diff) moves into a common base with `github_repo`.
-4. Per-directory routing.
+2. `ReplicatedMetadataRepository`: config, startup read (newest
+   generation, then fastest), debounced flush, repair by health check,
+   automatic promotion, web UI. **Done.**
+3. `gitlab_repo` backend (python-gitlab, self-hosted via `url`), with
+   the git layout shared with `github_repo` in `git_layout.py`.
+   **Done.**
+4. Per-directory routing. **Done.**

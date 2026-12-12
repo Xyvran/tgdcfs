@@ -166,7 +166,7 @@ filesystems:
     sync: inline         # inline | background | tee; default: background when a mirror re-uploads
     strict: false        # true: an upload fails when mirroring fails
     metadata:
-      type: pinned_message   # or github_repo, see below
+      type: pinned_message   # or github_repo / gitlab_repo; several: see "Metadata redundancy"
 
 tgdcfs:
   users: {...}
@@ -400,6 +400,88 @@ store's key, `<backend prefix>:<channel id as configured>`, for example
 `tg:-1001234567890`. Entries written by tgfs carry the bare channel id;
 they are read as Telegram keys and written back with the prefix. Store
 *names* never reach the metadata, so a store can be renamed freely.
+
+## Metadata redundancy
+
+The directory tree can be kept by several metadata backends at once, so
+losing one of them (a revoked token, a deleted repository, a GitHub
+outage, a lost pinned message) does not take the file system down.
+Design notes: `docs/design/metadata-redundancy.md`.
+
+```yaml
+filesystems:
+  media:
+    primary: tg-main
+    metadata:
+      backends:
+        pin: {type: pinned_message}
+        gh:  {type: github_repo, github_repo: {repo: user/meta, commit: main, access_token: ...}}
+        gl:
+          type: gitlab_repo
+          gitlab_repo:
+            project: user/meta          # path or numeric id
+            branch: main                # created from the default branch if missing
+            access_token: ...           # scope: api
+            url: https://gitlab.com     # default; a self-hosted instance works too
+            ssl_verify: true            # default; false or a CA bundle path
+      redundancy: triple                # single (default) | mirror | triple
+      writer: gh                        # default: the first backend
+      flush_interval_seconds: 5         # default 5
+      health_interval_seconds: 30       # default 30
+      auto_promote: true                # default true
+```
+
+* **One writer, replicas.** Every operation goes to the writer as
+  before. The replicas receive the whole tree as a snapshot, at most
+  `flush_interval_seconds` later (a bulk upload is one replica write,
+  not one per file). A generation counter is stored with every copy, so
+  a replica that is behind is always detected.
+* **Fastest newest copy.** At startup every backend is asked for its
+  generation in parallel and the tree is loaded from the fastest backend
+  that holds the newest one. Backends that are behind are caught up.
+* **Automatic promotion.** When the writer fails a write (or, for
+  `github_repo`, two health checks in a row), the replica that is most
+  up to date takes over for the running process. The old writer is
+  caught up once it answers again; after a restart the configured
+  writer is used again. Set `auto_promote: false` to fail writes
+  instead.
+* **Health.** Every `health_interval_seconds` each backend is probed and
+  replicas that are behind are repaired. `GET /api/filesystems` lists
+  the state of each backend in `metadata_replication` (role,
+  generation, latency, last error); the mini app shows it in the
+  replication dialog.
+* Only one `pinned_message` backend per file system, and every git
+  repository can be used once.
+* The short form `metadata: {type: ..., ...}` keeps working unchanged.
+
+**Per folder.** `routes` puts folders on their own backend group. The
+first backend of a route is its writer, the longest matching path wins,
+and `redundancy` is the minimum per route:
+
+```yaml
+    metadata:
+      backends:
+        gh:   {type: github_repo, github_repo: {...}}
+        pin:  {type: pinned_message}
+        gl:   {type: gitlab_repo, gitlab_repo: {...}}
+        gh2:  {type: github_repo, github_repo: {...}}   # a second repository
+        gl2:  {type: gitlab_repo, gitlab_repo: {...}}
+      redundancy: mirror
+      routes:
+        "/":        [gh, pin]
+        "/Privat":  [gl, gh2, gl2]
+```
+
+Every backend belongs to exactly one route and a `/` route is required.
+A route's folder, and every folder above it, cannot be moved, renamed or
+deleted (error 19, HTTP 403). An existing folder is handed over to a new
+route on the first start; moving files between routes moves their
+references, not their data.
+
+Limitations: git backends store a file reference only as
+`<name>.<descriptor id>`, without the per-file mirror list a
+`pinned_message` tree keeps, so a promoted git replica resolves files
+through the primary store. `gitlab_repo` stores no folder dates.
 
 ## Local cache
 
@@ -884,9 +966,10 @@ worth against a simulated link, without needing a channel.
 
 The optional top-level `proxy` block sends the outbound traffic of each
 service through a proxy: Telegram (bots, the optional account and the extra
-transfer connections), Discord (API, gateway and attachment downloads) and
-GitHub (the `github_repo` metadata backend). Without the block every
-connection is direct.
+transfer connections), Discord (API, gateway and attachment downloads),
+GitHub (the `github_repo` metadata backend) and GitLab (the `gitlab_repo`
+metadata backend, key `gitlab`). Without the block every connection is
+direct.
 
 ```yaml
 proxy:
@@ -909,8 +992,8 @@ proxy:
     verify: true                          # https only: false for tests (logged as a warning)
 ```
 
-| Scheme    | Telegram (Telethon) | Telegram (Pyrofork) | Discord | GitHub |
-|-----------|:-------------------:|:-------------------:|:-------:|:------:|
+| Scheme    | Telegram (Telethon) | Telegram (Pyrofork) | Discord | GitHub, GitLab |
+|-----------|:-------------------:|:-------------------:|:-------:|:--------------:|
 | `socks5`  | yes                 | yes                 | yes     | yes    |
 | `socks5h` | yes                 | yes                 | yes     | yes    |
 | `socks4`  | yes                 | yes                 | yes     | yes    |
