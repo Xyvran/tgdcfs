@@ -20,6 +20,8 @@ from tgdcfs.crypto.path_names import (
     is_encrypted_path_name,
 )
 from tgdcfs.errors import TechnicalError
+from tgdcfs.net.github_proxy import install_github_proxy
+from tgdcfs.net.proxy import ProxyConfig
 
 from .dir_timestamps import DirTimestampStore, cache_file_name
 from .gh_directory import GithubConfig, GithubDirectory
@@ -46,10 +48,17 @@ def _blob_sha(content: str) -> str:
 
 
 class GithubRepoMetadataRepository(IMetaDataRepository):
-    def __init__(self, config: GithubRepoConfig, name_key: Optional[bytes] = None):
+    def __init__(
+        self,
+        config: GithubRepoConfig,
+        name_key: Optional[bytes] = None,
+        proxy: Optional[ProxyConfig] = None,
+    ):
         super().__init__()
         self._stats_loads: dict[int, asyncio.Future[bool]] = {}
 
+        # Process-wide in PyGithub; every file system passes the same one.
+        install_github_proxy(proxy)
         gh = Github(config.access_token)
         repo = gh.get_repo(config.repo)
 

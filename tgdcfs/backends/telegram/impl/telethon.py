@@ -16,6 +16,7 @@ from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 from tgdcfs.backends.telegram.interface import ITDLibClient
 from tgdcfs.config import Config, get_config
 from tgdcfs.errors import TechnicalError, UnDownloadableMessage
+from tgdcfs.net.proxy import telethon_client_kwargs
 from tgdcfs.reqres import (
     DeleteMessagesReq,
     Document,
@@ -473,6 +474,7 @@ async def open_extra_connections(
                 StringSession(session_string),
                 config.telegram.api_id,
                 config.telegram.api_hash,
+                **telethon_client_kwargs(config.proxy.telegram),
             )
             await connection.connect()
             connections.append(connection)
@@ -494,13 +496,14 @@ async def login_as_account(config: Config) -> TelegramClient:
 
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy_kwargs = telethon_client_kwargs(config.proxy.telegram)
 
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
-        client = TelegramClient(sess, api_id, api_hash)
+        client = TelegramClient(sess, api_id, api_hash, **proxy_kwargs)
         await client.connect()
     else:
-        client = TelegramClient(StringSession(), api_id, api_hash)
+        client = TelegramClient(StringSession(), api_id, api_hash, **proxy_kwargs)
         await client.connect()
 
         phone_number = input("Phone number (with country code): ")
@@ -530,6 +533,7 @@ async def login_as_account(config: Config) -> TelegramClient:
 async def login_as_bots(config: Config) -> List[TelegramClient]:
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy_kwargs = telethon_client_kwargs(config.proxy.telegram)
 
     bot_tokens = config.telegram.bot.tokens or [config.telegram.bot.token]
 
@@ -541,10 +545,10 @@ async def login_as_bots(config: Config) -> List[TelegramClient]:
         )
 
         if sess := session.get():
-            client = TelegramClient(sess, api_id, api_hash)
+            client = TelegramClient(sess, api_id, api_hash, **proxy_kwargs)
             await client.connect()
         else:
-            client = TelegramClient(StringSession(), api_id, api_hash)
+            client = TelegramClient(StringSession(), api_id, api_hash, **proxy_kwargs)
             await client.connect()
             await client.start(bot_token=token)  # type: ignore
             session.save_multibot(client.session.save())  # type: ignore

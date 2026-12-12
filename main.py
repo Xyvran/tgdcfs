@@ -131,6 +131,7 @@ async def main():
     config = get_config()
     # Before the first store exists, so every channel starts at this size.
     set_message_cache_size(config.tgdcfs.listing.message_cache_size)
+    config.proxy.log_summary()
 
     replication = ReplicationQueue(config.replication_queue_file)
     cache = create_cache(config)

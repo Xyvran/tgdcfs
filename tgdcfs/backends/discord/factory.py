@@ -16,15 +16,20 @@ async def login(config: Config) -> List[DiscordBotAPI]:
     if config.discord is None:
         raise ValueError("configuration block 'backends.discord' is missing")
     bots: List[DiscordBotAPI] = []
+    proxy = config.proxy.discord
     for token in config.discord.bot_tokens:
         try:
-            client = await login_as_bot(token)
+            client = await login_as_bot(token, proxy=proxy)
         except Exception:
             # Do not leave the bots that already made it logged in.
             for bot in bots:
                 await bot.close()
             raise
-        bots.append(DiscordBotAPI(client, name=client.user.name if client.user else ""))
+        bots.append(
+            DiscordBotAPI(
+                client, name=client.user.name if client.user else "", proxy=proxy
+            )
+        )
     return bots
 
 
