@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, Iterator, List, Optional
 
 from tgdcfs.core.model import (
+    MetadataGeneration,
     TGFSDirectory,
     TGFSFileDesc,
     TGFSFileRef,
@@ -114,6 +115,47 @@ class IMetaDataRepository(metaclass=ABCMeta):
     @abstractmethod
     async def get(self) -> TGFSMetadata:
         pass
+
+    # -- replication (several metadata backends per file system) -----------
+    #
+    # A replicated setup has one writer and replicas. The writer is used
+    # like a single backend; the replicas receive whole snapshots of the
+    # writer's tree, each stamped with a ``MetadataGeneration`` so the
+    # newest state can be found again after a restart or an outage.
+
+    # The stamp of the state this backend holds, as far as it is known:
+    # set by ``read_generation``, ``write_generation`` and
+    # ``apply_snapshot``.
+    generation: Optional[MetadataGeneration] = None
+
+    async def read_generation(self) -> Optional[MetadataGeneration]:
+        """The stamp stored in the backend; ``None`` when it holds none
+        (never replicated, or written before stamps existed)."""
+        raise NotImplementedError(
+            f"{type(self).__name__} cannot take part in metadata replication"
+        )
+
+    async def write_generation(self, generation: MetadataGeneration) -> None:
+        """Store ``generation`` as the stamp of the state this backend
+        holds now (the writer's side of replication)."""
+        raise NotImplementedError(
+            f"{type(self).__name__} cannot take part in metadata replication"
+        )
+
+    async def export_snapshot(self) -> dict:
+        """The whole tree, serialized, stats included."""
+        if not self.metadata:
+            raise MetadataNotInitialized()
+        return self.metadata.to_dict()
+
+    async def apply_snapshot(
+        self, snapshot: dict, generation: MetadataGeneration
+    ) -> None:
+        """Replace the stored state with ``snapshot`` and stamp it with
+        ``generation`` (the replica's side of replication)."""
+        raise NotImplementedError(
+            f"{type(self).__name__} cannot take part in metadata replication"
+        )
 
     def root(self) -> TGFSDirectory:
         if not self.metadata:

@@ -1,5 +1,6 @@
 from .directory import TGFSDirectory, TGFSFileRef
 from .file import EMPTY_FILE_MESSAGE, TGFSFileDesc, TGFSFileVersion
+from .generation import MetadataGeneration, MetadataGenerationSerialized
 from .metadata import TGFSMetadata
 from .serialized import (
     TGFSDirectorySerialized,
@@ -11,6 +12,8 @@ from .stat import FileStat, FileStatSerialized
 
 __all__ = [
     "TGFSMetadata",
+    "MetadataGeneration",
+    "MetadataGenerationSerialized",
     "TGFSDirectory",
     "TGFSFileDesc",
     "TGFSFileVersion",

@@ -12,20 +12,33 @@ from github.ContentFile import ContentFile
 from github.GitTreeElement import GitTreeElement
 
 from tgdcfs.config import GithubRepoConfig, expand_path
-from tgdcfs.core.model import FileStat, TGFSDirectory, TGFSMetadata
+from tgdcfs.core.model import (
+    FileStat,
+    MetadataGeneration,
+    TGFSDirectory,
+    TGFSMetadata,
+)
 from tgdcfs.core.repository.interface import IMetaDataRepository
 from tgdcfs.crypto.path_names import (
     PathNameEncryptionError,
     decrypt_path_name,
+    encrypt_path_name,
     is_encrypted_path_name,
 )
-from tgdcfs.errors import TechnicalError
+from tgdcfs.errors import MetadataNotInitialized, TechnicalError
 from tgdcfs.net.github_proxy import install_github_proxy
 from tgdcfs.net.proxy import ProxyConfig
 
 from .dir_timestamps import DirTimestampStore, cache_file_name
+from .generation_file import (
+    EMPTY_BLOB_SHA,
+    GENERATION_COMMIT_PREFIX,
+    GENERATION_FILE_NAME,
+    SNAPSHOT_COMMIT_PREFIX,
+    is_generation_file,
+)
 from .gh_directory import GithubConfig, GithubDirectory
-from .stats_file import STATS_COMMIT_PREFIX, STATS_FILE_NAME
+from .stats_file import STATS_COMMIT_PREFIX, STATS_FILE_NAME, is_stats_file
 
 logger = logging.getLogger(__name__)
 
@@ -198,7 +211,18 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         return json.dumps(entries, sort_keys=True, separators=(",", ":"))
 
     def _commit_stats(self, writes: list[tuple[str, Optional[str]]]) -> None:
-        """One commit on top of the branch head; retried when another
+        """One commit of the stats files in ``writes``. Runs on a worker
+        thread, under the write lock."""
+        self._commit_blobs(writes, f"{STATS_COMMIT_PREFIX} of {len(writes)} folder(s)")
+        logger.info(
+            f"Wrote the stats of {len(writes)} folder(s) to {self._ghc.repo_name}"
+        )
+
+    def _commit_blobs(
+        self, writes: list[tuple[str, Optional[str]]], message: str
+    ) -> None:
+        """One commit on top of the branch head, writing (or, for a
+        ``None`` content, deleting) the given paths; retried when another
         commit landed in between (the ref update is not forced). Runs on a
         worker thread, under the write lock."""
         repo = self._ghc.repo
@@ -218,15 +242,186 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             ref = repo.get_git_ref(f"heads/{self._ghc.commit}")
             base_commit = repo.get_git_commit(ref.object.sha)
             tree = repo.create_git_tree(elements, base_tree=base_commit.tree)
+            commit = repo.create_git_commit(message, tree, [base_commit])
+            try:
+                ref.edit(commit.sha)
+                return
+            except GithubException as ex:
+                if attempt + 1 == STATS_COMMIT_ATTEMPTS:
+                    raise
+                logger.info(
+                    f"Branch {self._ghc.commit} moved while committing "
+                    f"'{message}' ({ex.status}), retrying"
+                )
+
+    # -- replication -------------------------------------------------------
+    #
+    # The stamp lives in ``GENERATION_FILE_NAME`` at the repo root. A
+    # snapshot is written as one commit that turns the repo tree into the
+    # snapshot's layout: paths that stay keep their blob, so the git
+    # history -- and with it every folder date -- only moves where the
+    # tree really changed.
+
+    async def read_generation(self) -> Optional[MetadataGeneration]:
+        self.generation = await asyncio.to_thread(self._read_generation)
+        return self.generation
+
+    def _read_generation(self) -> Optional[MetadataGeneration]:
+        try:
+            content = self._ghc.repo.get_contents(
+                GENERATION_FILE_NAME, ref=self._ghc.commit
+            )
+        except GithubException as ex:
+            if ex.status == 404:
+                return None
+            raise
+        if isinstance(content, list):
+            return None
+        try:
+            data = json.loads(base64.b64decode(content.content))
+        except ValueError as ex:
+            logger.warning(
+                f"Unreadable {GENERATION_FILE_NAME} in {self._ghc.repo_name}: {ex}"
+            )
+            return None
+        return MetadataGeneration.from_dict(data)
+
+    async def write_generation(self, generation: MetadataGeneration) -> None:
+        await self._ghc.write(
+            self._commit_blobs,
+            [(GENERATION_FILE_NAME, self._generation_content(generation))],
+            f"{GENERATION_COMMIT_PREFIX} to {generation.generation}",
+        )
+        self.generation = generation
+
+    @staticmethod
+    def _generation_content(generation: MetadataGeneration) -> str:
+        return json.dumps(generation.to_dict(), sort_keys=True) + "\n"
+
+    async def export_snapshot(self) -> dict:
+        # The stats are read lazily, per folder; a snapshot without them
+        # would drop them on every replica.
+        if not self.metadata:
+            raise MetadataNotInitialized()
+        pending = [d for d in _iter_dirs(self.metadata.dir) if not self.stats_loaded(d)]
+        loaded = await asyncio.gather(*(self.load_stats(d) for d in pending))
+        if not all(loaded):
+            raise TechnicalError(
+                f"Could not read every stats file of {self._ghc.repo_name}"
+            )
+        return self.metadata.to_dict()
+
+    async def apply_snapshot(
+        self, snapshot: dict, generation: MetadataGeneration
+    ) -> None:
+        wanted = self._snapshot_layout(snapshot)
+        wanted[GENERATION_FILE_NAME] = self._generation_content(generation)
+        await self._ghc.write(self._commit_layout, wanted, generation)
+        self.generation = generation
+
+    def _snapshot_layout(self, snapshot: dict) -> dict[str, Optional[str]]:
+        """Repo path -> content of every file the snapshot needs; ``None``
+        is an empty file (``.gitkeep`` or a file ref)."""
+        layout: dict[str, Optional[str]] = {}
+        key = self._ghc.name_key
+
+        def stored(name: str) -> str:
+            return encrypt_path_name(key, name) if key is not None else name
+
+        def walk(directory: dict, path: str) -> None:
+            if path:
+                layout[GithubDirectory.join_path(path, ".gitkeep")] = None
+            stats: dict[str, dict] = {}
+            for fr in directory.get("files") or []:
+                segment = f"{stored(fr['name'])}.{int(fr['messageId'])}"
+                layout[GithubDirectory.join_path(path, segment)] = None
+                if fr.get("stat"):
+                    stats[str(int(fr["messageId"]))] = fr["stat"]
+            if stats:
+                layout[GithubDirectory.join_path(path, STATS_FILE_NAME)] = json.dumps(
+                    stats, sort_keys=True, separators=(",", ":")
+                )
+            for child in directory.get("children") or []:
+                walk(child, GithubDirectory.join_path(path, stored(child["name"])))
+
+        walk(snapshot["dir"], "")
+        return layout
+
+    def _commit_layout(
+        self, wanted: dict[str, Optional[str]], generation: MetadataGeneration
+    ) -> None:
+        """Commit the tree ``wanted`` describes on top of the branch head.
+        Runs on a worker thread, under the write lock.
+
+        Blobs outside the layout go, except foreign files at the repo
+        root (a README, a licence) that were never part of the tree.
+        """
+        repo = self._ghc.repo
+        for attempt in range(STATS_COMMIT_ATTEMPTS):
+            if attempt:
+                time.sleep(STATS_COMMIT_BACKOFF * attempt)
+            ref = repo.get_git_ref(f"heads/{self._ghc.commit}")
+            base_commit = repo.get_git_commit(ref.object.sha)
+            current = repo.get_git_tree(base_commit.tree.sha, recursive=True)
+            if current.truncated:
+                raise TechnicalError(
+                    f"The tree of {self._ghc.repo_name}@{self._ghc.commit} is too "
+                    f"large to be read in one piece; cannot apply a snapshot"
+                )
+            existing = {
+                entry.path: entry for entry in current.tree if entry.type == "blob"
+            }
+
+            elements: list[InputGitTreeElement] = []
+            changed = False
+            for path, content in wanted.items():
+                entry = existing.get(path)
+                sha = EMPTY_BLOB_SHA if content is None else _blob_sha(content)
+                if entry is not None and entry.sha == sha:
+                    elements.append(
+                        InputGitTreeElement(
+                            path=path, mode=entry.mode, type="blob", sha=sha
+                        )
+                    )
+                    continue
+                changed = True
+                if content is None:
+                    elements.append(
+                        InputGitTreeElement(
+                            path=path, mode="100644", type="blob", sha=EMPTY_BLOB_SHA
+                        )
+                    )
+                else:
+                    elements.append(
+                        InputGitTreeElement(
+                            path=path, mode="100644", type="blob", content=content
+                        )
+                    )
+            for path, entry in existing.items():
+                if path in wanted:
+                    continue
+                if "/" not in path and not self._is_tree_file(path):
+                    elements.append(
+                        InputGitTreeElement(
+                            path=path, mode=entry.mode, type="blob", sha=entry.sha
+                        )
+                    )
+                    continue
+                changed = True
+
+            if not changed:
+                return
+
+            tree = repo.create_git_tree(elements)
             commit = repo.create_git_commit(
-                f"{STATS_COMMIT_PREFIX} of {len(writes)} folder(s)",
+                f"{SNAPSHOT_COMMIT_PREFIX} (generation {generation.generation})",
                 tree,
                 [base_commit],
             )
             try:
                 ref.edit(commit.sha)
                 logger.info(
-                    f"Wrote the stats of {len(writes)} folder(s) "
+                    f"Applied metadata generation {generation.generation} "
                     f"to {self._ghc.repo_name}"
                 )
                 return
@@ -234,9 +429,17 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 if attempt + 1 == STATS_COMMIT_ATTEMPTS:
                     raise
                 logger.info(
-                    f"Branch {self._ghc.commit} moved while writing file stats "
-                    f"({ex.status}), retrying"
+                    f"Branch {self._ghc.commit} moved while applying a metadata "
+                    f"snapshot ({ex.status}), retrying"
                 )
+
+    @staticmethod
+    def _is_tree_file(path: str) -> bool:
+        """Whether a root-level blob belongs to the file tree."""
+        if path == ".gitkeep" or is_stats_file(path) or is_generation_file(path):
+            return True
+        _, dot, message_id = path.rpartition(".")
+        return bool(dot) and message_id.isdigit()
 
     async def get(self) -> TGFSMetadata:
         # One call to read the repo head plus at most one to diff it against
@@ -308,7 +511,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 self._dir_at(entry.path, dirs)
             elif entry.type == "blob":
                 parent_path, _, segment = entry.path.rpartition("/")
-                if segment == ".gitkeep":
+                if segment == ".gitkeep" or is_generation_file(entry.path):
                     continue
                 if segment == STATS_FILE_NAME:
                     # Read on the folder's first listing, not here.
@@ -438,7 +641,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     )
             elif content.type == "file":
                 try:
-                    if content.name == ".gitkeep":
+                    if content.name == ".gitkeep" or is_generation_file(content.path):
                         continue
                     if content.name == STATS_FILE_NAME:
                         parent_dir.stats_sha = content.sha
@@ -450,3 +653,9 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     logger.warning(
                         f"Invalid name format for {content.name}, expected a format like 'name.message_id'"
                     )
+
+
+def _iter_dirs(directory: TGFSDirectory) -> Iterable[TGFSDirectory]:
+    yield directory
+    for child in directory.find_dirs():
+        yield from _iter_dirs(child)
