@@ -13,10 +13,18 @@ per service:
 - **discord**: REST API, gateway websocket and CDN downloads
 - **github**: the `github_repo` metadata backend (PyGithub / `requests`)
 
-Supported schemes: `socks5`, `socks5h`, `socks4`, `http`, `https`.
+Supported schemes: `socks5`, `socks5h`, `socks4`, `http`, `https`, and for
+Telegram additionally MTProxy (`mtproto`).
 
-Out of scope for this step: Telegram MTProxy (`mtproto://` secret proxies),
-proxy auto-config (PAC), and a proxy for the inbound side (WebDAV/SFTP).
+Part of the first version:
+
+- `https` proxies (TLS to the proxy) for every service, Telegram with
+  Telethon included.
+- Telegram MTProxy with plain and `dd` secrets.
+
+Out of scope: a "test proxy" endpoint in the manager API (may come with the
+web interface, issue #18), proxy auto-config (PAC), MTProxy fake-TLS (`ee`)
+secrets (see open questions), and the inbound side (WebDAV/SFTP).
 
 ## Where the connections are made today
 
@@ -40,7 +48,7 @@ proxy:
   # Used by every service that has no entry of its own. Optional.
   default: socks5h://user:pass@proxy.example:1080
   telegram: socks5://10.0.0.2:1080
-  discord: http://proxy.example:3128
+  discord: https://user:pass@proxy.example:3129
   github: none            # "none" bypasses `default` for this service
 ```
 
@@ -51,11 +59,14 @@ proxy:
 
   ```yaml
   proxy:
-    telegram:
-      url: socks5://user@10.0.0.2:1080
-      password_env: TGDCFS_TELEGRAM_PROXY_PASSWORD   # or password_file
+    discord:
+      url: https://user@proxy.example:3129
+      password_env: TGDCFS_DISCORD_PROXY_PASSWORD   # or password_file
   ```
 
+- `https` proxies verify the proxy's certificate against the system trust
+  store. Optional keys in the mapping form: `ca_file` for a private CA,
+  and `verify: false` for test setups (logged as a warning at start).
 - `none` (or an empty value) means a direct connection. It is needed to
   exempt one service from `default`.
 - Standard environment variables (`HTTPS_PROXY`, `ALL_PROXY`, ...) are
@@ -64,6 +75,30 @@ proxy:
   The config block is the single source of truth. GitHub sessions get
   `trust_env = False` once a `github` or `default` proxy is set; without a
   proxy block the current behaviour stays as it is.
+
+### MTProxy (Telegram only)
+
+```yaml
+proxy:
+  telegram: mtproto://proxy.example:443?secret=dd0123456789abcdef0123456789abcdef
+```
+
+- Also accepted: the links Telegram itself hands out,
+  `tg://proxy?server=...&port=...&secret=...` and
+  `https://t.me/proxy?server=...&port=...&secret=...`, so a link can be
+  pasted as it is.
+- Mapping form with `secret_env` / `secret_file`, like the passwords above.
+- The secret is hex or base64. A plain 16-byte secret uses the
+  intermediate transport, a `dd` secret the randomized intermediate
+  transport (padding, harder to detect). The connection class is picked
+  from the secret; nothing else to configure.
+- `ee` (fake-TLS) secrets are rejected at load with a clear message.
+  Telethon cuts off their domain part and then fails to connect, so
+  accepting them would only move the error to the first connection.
+- `mtproto` is only valid under `proxy.telegram`. Under `default` it is
+  rejected, because it cannot carry Discord or GitHub traffic.
+- MTProxy replaces the SOCKS/HTTP proxy for Telegram, it cannot be chained
+  behind one.
 
 Reasons for a central block instead of one `proxy` key per backend block:
 one place to read and validate, `default` applies everywhere, and it also
@@ -75,17 +110,19 @@ file system) is what the issue asks for and keeps the GitHub side simple
 ### Parsing and validation (`tgdcfs/config.py`)
 
 - New `ProxyConfig` dataclass (`scheme`, `host`, `port`, `username`,
-  `password`, plus `url` for logging with the password masked) and
-  `ProxiesConfig` (`telegram`, `discord`, `github`: `Optional[ProxyConfig]`
-  with `default` already resolved).
+  `password`, `secret`, `ca_file`, `verify`) with a masked form for logging,
+  and `ProxiesConfig` (`telegram`, `discord`, `github`:
+  `Optional[ProxyConfig]`, with `default` already resolved).
 - `Config.proxy: ProxiesConfig`, empty by default.
 - Errors at load time, with the config path in the message: unknown
-  scheme, missing host or port, port out of range, and the combinations a
-  library cannot serve (see the matrix below), so a config never fails
-  only once the first connection is made.
-- Logs show the proxy as `socks5://user:***@host:port`.
+  scheme, missing host or port, port out of range, an invalid or `ee`
+  MTProxy secret, `mtproto` outside `proxy.telegram`, and the
+  combinations a library cannot serve (see the matrix below), so a config
+  never fails only once the first connection is made.
+- Logs show the proxy as `socks5://user:***@host:port` and
+  `mtproto://host:port (dd secret)`, never the secret itself.
 
-## Support matrix and implementation per library
+## Support matrix
 
 | Scheme    | Telegram (Telethon) | Telegram (Pyrofork) | Discord (aiohttp) | GitHub (requests) |
 |-----------|---------------------|---------------------|-------------------|-------------------|
@@ -93,29 +130,68 @@ file system) is what the issue asks for and keeps the GitHub side simple
 | `socks5h` | yes, `rdns=True`    | yes, PySocks resolves remotely | yes, `rdns=True` | yes, native in `requests` |
 | `socks4`  | yes                 | yes                 | yes               | yes               |
 | `http`    | yes (CONNECT)       | yes (CONNECT)       | yes, native       | yes, native       |
-| `https`   | needs work, see below | no                | yes, native (TLS to the proxy) | yes, native |
+| `https`   | yes, own connection class (see below) | no, rejected at load | yes, native (TLS to the proxy) | yes, native |
+| `mtproto` | yes, plain and `dd` secrets | no, rejected at load | n/a | n/a           |
+
+`https` and `mtproto` for Telegram therefore need `lib: telethon`, which is
+the default. The error message for Pyrofork says so.
 
 Note on `socks5` vs. `socks5h` for Telegram: MTProto connects to data center
 IP addresses, so there is no DNS lookup that could leak. Both schemes behave
 the same there; `socks5h` is accepted for consistency.
 
+## Implementation per library
+
+### Shared helper
+
+`tgdcfs/net/proxy.py`, one module that turns a `ProxyConfig` into what each
+library expects:
+
+- `telethon_client_kwargs(cfg)`: the `proxy=` and `connection=` arguments
+  for `TelegramClient`
+- `pyrogram_proxy(cfg)`
+- `aiohttp_connector(cfg)` / `aiohttp_proxy_kwargs(cfg)`
+- `requests_proxies(cfg)`
+- `ssl_context(cfg)` for `https` proxies (`ca_file`, `verify`)
+- `masked(cfg)` for logging
+
+This keeps the backends free of URL parsing and makes the mapping testable
+on its own. Telethon-specific connection classes live in
+`tgdcfs/backends/telegram/impl/telethon_proxy.py`.
+
 ### Telegram, Telethon
 
-- New dependency: `python-socks[asyncio]` (Telethon uses it for `proxy=`).
-- One helper `telethon_proxy(cfg) -> dict | None` that returns
-  `{"proxy_type": ..., "addr": ..., "port": ..., "username": ...,
-  "password": ..., "rdns": ...}`.
-- Pass `proxy=` to every `TelegramClient(...)`: `login_as_account`,
-  `login_as_bots` (both the stored-session and the new-session branch) and
-  `open_extra_connections`. The last one is easy to miss: without it the
-  extra transfer connections would bypass the proxy.
-- `https`: Telethon only uses the python-socks v1 API, which does not wrap
-  the connection to the proxy in TLS. Options:
-  1. reject `https` for Telegram at config load with a clear message
-     (first version), or
-  2. a small custom `Connection` class that opens the socket through the
-     python-socks v2 API with `proxy_ssl` and hands it to Telethon
-     (follow-up, only if someone needs it).
+- New dependency: `python-socks[asyncio]` (Telethon uses it for `proxy=`,
+  and its v2 API is needed for `https`).
+- Pass the result of `telethon_client_kwargs(cfg)` to every
+  `TelegramClient(...)`: `login_as_account`, `login_as_bots` (both the
+  stored-session and the new-session branch) and `open_extra_connections`.
+  The last one is easy to miss: without it the extra transfer connections
+  would bypass the proxy.
+- **SOCKS / HTTP:** `proxy={"proxy_type": ..., "addr": ..., "port": ...,
+  "username": ..., "password": ..., "rdns": ...}`, default connection
+  class.
+- **HTTPS:** Telethon only uses the python-socks v1 API, which returns a
+  plain socket and cannot speak TLS to the proxy. A connection class
+  `ConnectionTcpFullHttpsProxy(ConnectionTcpFull)` overrides `_connect`:
+  it opens the tunnel with `python_socks.async_.asyncio.v2.Proxy`
+  (`proxy_type=HTTP`, `proxy_ssl=ssl_context(cfg)`), takes the stream's
+  `reader` and `writer`, and then runs the same codec setup as the base
+  class. `_connect` is a private method of Telethon, so:
+  - keep the override short and mirror the base implementation,
+  - pin Telethon to `>=1.40,<1.41` until it is checked against a newer
+    release,
+  - add a test that fails when the signature or the attributes it relies
+    on (`_reader`, `_writer`, `_codec`, `_init_conn`) change.
+- **MTProxy:** `connection=ConnectionTcpMTProxyRandomizedIntermediate`
+  for `dd` secrets, `ConnectionTcpMTProxyIntermediate` for plain secrets,
+  and `proxy=(host, port, secret)`. Telethon marks these classes as
+  experimental. Points to check during implementation:
+  - reconnects after a dropped connection and a DC migration (the bot
+    login moves to another DC),
+  - file transfers over several DCs (`connection_pool_size` > 1),
+  - throughput compared with a direct connection; MTProxy servers are
+    often slow, worth a note in the README.
 
 ### Telegram, Pyrofork
 
@@ -123,24 +199,26 @@ the same there; `socks5h` is accepted for consistency.
   `proxy={"scheme": ..., "hostname": ..., "port": ..., "username": ...,
   "password": ...}` to every `Client(...)` in `login_as_account` and
   `login_as_bots`.
-- `https` is not supported by Pyrofork; rejected at config load when
-  `lib: pyrogram`.
+- `https` and `mtproto` are not supported by Pyrofork; rejected at config
+  load when `lib: pyrogram`, with a hint to use `lib: telethon`.
 
 ### Discord
 
 - New dependency: `aiohttp-socks`.
-- One factory `make_connector(cfg) -> aiohttp.BaseConnector | None`:
+- One factory `aiohttp_connector(cfg) -> aiohttp.BaseConnector | None`:
   - `socks4/socks5/socks5h`: `aiohttp_socks.ProxyConnector` (with `rdns`
     for `socks5h`).
-  - `http/https`: no special connector. discord.py takes
-    `proxy=` and `proxy_auth=` directly, and aiohttp handles `https`
-    proxies natively.
+  - `http/https`: no special connector. discord.py takes `proxy=` and
+    `proxy_auth=` directly, and aiohttp handles `https` proxies natively
+    (TLS to the proxy, the `ssl_context` from the helper for `ca_file` /
+    `verify`).
 - `_new_bot()` gets the proxy and passes `connector=` or `proxy=` /
   `proxy_auth=` to `discord.Client`. discord.py uses the same HTTP session
   for the gateway websocket, so REST and gateway are covered.
 - `DiscordBotAPI._session()` builds its `ClientSession` with the same
-  connector, or passes `proxy=` to `session.get(...)` for HTTP proxies,
-  so attachment downloads from the CDN also go through the proxy.
+  kind of connector, or passes `proxy=` to `session.get(...)` for HTTP
+  proxies, so attachment downloads from the CDN also go through the
+  proxy.
 - A connector belongs to one session and is closed with it. Each bot
   and each download session gets its own connector instance.
 
@@ -162,24 +240,12 @@ the same there; `socks5h` is accepted for consistency.
      reuse their TCP connections.
   2. Fallback: set `HTTPS_PROXY` for the process. Rejected, because it
      would also affect the other services.
+- `https` proxies work natively in `requests` (urllib3 ≥ 2); `ca_file` /
+  `verify` map to the session's proxy TLS settings.
 - SOCKS for `requests` needs PySocks, already installed through Pyrofork.
   Declare it explicitly (`requests[socks]`) so it does not disappear if
   Pyrofork drops it.
 - `scripts/encrypt_metadata_names.py` uses the same helper.
-
-## Shared helper
-
-`tgdcfs/net/proxy.py`, one module that turns a `ProxyConfig` into what each
-library expects:
-
-- `telethon_proxy(cfg)`
-- `pyrogram_proxy(cfg)`
-- `aiohttp_connector(cfg)` / `aiohttp_proxy_kwargs(cfg)`
-- `requests_proxies(cfg)`
-- `masked(cfg)` for logging
-
-This keeps the backends free of URL parsing and makes the mapping testable
-on its own.
 
 ## Behaviour and errors
 
@@ -189,6 +255,7 @@ on its own.
   with an error that names the service and the masked proxy URL, not
   only the library's exception. The existing Discord login retry
   (`is_transient`) treats proxy connection errors as transient.
+- A TLS error on an `https` proxy names the proxy and hints at `ca_file`.
 - No silent fallback to a direct connection. Someone who sets a proxy
   usually does it because the direct route is blocked or must not be
   used.
@@ -196,49 +263,57 @@ on its own.
 ## Tests
 
 - `tests/test_config_proxy.py`: URL parsing (credentials with special
-  characters, IPv6 hosts `[::1]`), `default` and `none`, `password_env` and
-  `password_file`, rejected combinations (`https` with Pyrofork, unknown
-  scheme, missing port), masking.
+  characters, IPv6 hosts `[::1]`), `default` and `none`, `password_env` /
+  `password_file` / `secret_env` / `secret_file`, `tg://proxy` and
+  `t.me/proxy` links, hex and base64 secrets, rejected combinations
+  (`https` or `mtproto` with Pyrofork, `mtproto` under `default`, `ee`
+  secrets, unknown scheme, missing port), masking of passwords and
+  secrets.
 - `tests/test_proxy_mapping.py`: every helper in `tgdcfs/net/proxy.py` for
-  every scheme.
-- Backend tests with mocks: `TelegramClient` and `Client` receive `proxy=`
-  in every construction path (account, bots, stored session, extra
+  every scheme, including the connection class picked for each MTProxy
+  secret type.
+- Telethon `https` connection class: a local TLS-terminating proxy in the
+  test (asyncio server with a self-signed certificate that answers
+  `CONNECT` and forwards to a local echo server), so the override is
+  covered without Telegram. Plus the signature guard test mentioned above.
+- Backend tests with mocks: `TelegramClient` and `Client` receive the
+  proxy in every construction path (account, bots, stored session, extra
   connections), `discord.Client` receives `connector` or `proxy`, the CDN
   session uses it, and the GitHub session has `proxies` and
   `trust_env = False`.
-- Manual end-to-end check (not in CI): a local SOCKS5 proxy (for example
-  `microsocks`) and an HTTP proxy (`tinyproxy`) in docker compose, one run
-  per service, check the proxy's logs for the connections.
+- Manual end-to-end check (not in CI): docker compose with a SOCKS5 proxy
+  (for example `microsocks`), an HTTP proxy (`tinyproxy`), an HTTPS proxy
+  (tinyproxy behind stunnel or similar) and an MTProxy server with a `dd`
+  secret. One run per service and scheme; check the proxy logs for the
+  connections, and for MTProxy also a large upload and download.
 
 ## Documentation and config generator
 
 - README: new section "Proxy" next to "Transfer performance", with the
-  example block, the support matrix and the note about `HTTPS_PROXY`.
+  example blocks, the support matrix, the MTProxy notes (`dd` vs. `ee`,
+  speed) and the note about `HTTPS_PROXY`.
 - `demo-config.yaml`: commented-out `proxy` block.
 - Config generator (`tgdcfs-gh-pages/app/config-generator`): new "Proxy"
   section with a default field and one field per service (plus "direct"),
-  the same validation as the server, `types.ts` and `config-import.ts`
-  extended so an imported config keeps its proxy settings.
+  an MTProxy option for Telegram that also accepts a pasted `t.me/proxy`
+  link, the same validation as the server (including the Pyrofork
+  restrictions), `types.ts` and `config-import.ts` extended so an imported
+  config keeps its proxy settings.
 - CHANGELOG entry.
 
 ## Order of work
 
 1. Config parsing, validation, masking and the shared helper module, with
    tests.
-2. Discord (API, gateway, CDN): most common use case, uses aiohttp and is
-   the easiest to test.
-3. Telegram: Telethon, then Pyrofork.
-4. GitHub metadata backend and the migration script.
-5. README, demo config, config generator, changelog.
-6. Optional follow-ups: `https` proxy for Telethon, MTProxy.
+2. Discord (API, gateway, CDN), all schemes including `https`.
+3. Telegram with Telethon: SOCKS/HTTP, then the `https` connection class,
+   then MTProxy.
+4. Telegram with Pyrofork (SOCKS/HTTP).
+5. GitHub metadata backend and the migration script.
+6. README, demo config, config generator, changelog.
 
 ## Open questions
 
-- Should `https` for Telegram (Telethon) be part of the first version, or
-  is rejecting it at config load enough for now?
-- Should MTProxy for Telegram be added later? It is a different mechanism
-  (`mtproto://` with a secret), common in regions where Telegram is
-  blocked.
-- Should the manager API offer a "test proxy" endpoint that opens one
-  connection per service and reports the result? It would help the web
-  interface from issue #18.
+- MTProxy fake-TLS (`ee`) secrets are common on public proxies. Supporting
+  them means implementing the fake-TLS handshake ourselves, since Telethon
+  1.x does not have it. Worth a separate issue if someone needs it.
