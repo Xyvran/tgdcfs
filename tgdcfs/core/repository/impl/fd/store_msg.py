@@ -13,6 +13,8 @@ from tgdcfs.core.repository.interface import (
 )
 from tgdcfs.errors import MessageNotFound
 
+from .text_cache import FDTextCache
+
 logger = logging.getLogger(__name__)
 
 
@@ -28,9 +30,12 @@ class StoreFDRepository(IFDRepository):
         store: IStore,
         mirror_group: Optional[MirrorGroup] = None,
         local_versions: Optional[Callable[[str], bool]] = None,
+        text_cache: Optional[FDTextCache] = None,
     ):
         self._message_api = store
         self._mirror_group = mirror_group
+        # Descriptor texts seen before, for when no store answers.
+        self._text_cache = text_cache
         # Whether this instance's local cache holds a pending version in
         # full (``write_ack: cache``). Such a version is readable here and
         # nowhere else.
@@ -59,6 +64,14 @@ class StoreFDRepository(IFDRepository):
                 version.store = self.key
 
     async def save(
+        self, fd: TGFSFileDesc, fr: Optional[TGFSFileRef] = None
+    ) -> FDRepositoryResp:
+        resp = await self._save(fd, fr)
+        if self._text_cache is not None:
+            self._text_cache.put(resp.store or self.key, resp.message_id, fd.to_json())
+        return resp
+
+    async def _save(
         self, fd: TGFSFileDesc, fr: Optional[TGFSFileRef] = None
     ) -> FDRepositoryResp:
         self._stamp(fd)
@@ -99,7 +112,7 @@ class StoreFDRepository(IFDRepository):
                 store=self.key,
             )
         except MessageNotFound:
-            return await self.save(fd)
+            return await self._save(fd)
 
     async def _mirror_fd(
         self, fd: TGFSFileDesc, existing: Optional[Dict[str, int]]
@@ -138,21 +151,27 @@ class StoreFDRepository(IFDRepository):
                     f"Could not check mirror store {store_key} for "
                     f"messages {mids}: {ex}"
                 )
+                self._mirror_group.mark_dead(store_key)
                 continue
             for mid, message in zip(mids, messages):
                 if message and message.document:
                     res[(store_key, mid)] = message.document.size
         return res
 
-    async def _verify_replicas(self, version: TGFSFileVersion) -> bool:
+    async def _verify_replicas(
+        self, version: TGFSFileVersion, live_only: bool = False
+    ) -> bool:
         """Whether some replica of ``version`` is complete; fills in the
-        replica's part sizes when they were not recorded."""
+        replica's part sizes when they were not recorded. ``live_only``
+        leaves out the stores marked dead."""
         if not self._mirror_group:
             return False
         complete = False
         for store_key, replica in version.replicas.items():
             store = self._mirror_group.store_for(store_key)
             if store is None or not replica.message_ids:
+                continue
+            if live_only and self._mirror_group.dead(store_key):
                 continue
             try:
                 messages = await store.get_messages(replica.message_ids)
@@ -161,6 +180,7 @@ class StoreFDRepository(IFDRepository):
                     f"Could not check replica in store {store_key} for "
                     f"version {version.id}: {ex}"
                 )
+                self._mirror_group.mark_dead(store_key)
                 continue
             if any(m is None or m.document is None for m in messages):
                 continue
@@ -168,10 +188,45 @@ class StoreFDRepository(IFDRepository):
             complete = True
         return complete
 
+    async def _validate_from_replicas(
+        self,
+        fd: TGFSFileDesc,
+        versions: List[TGFSFileVersion],
+        include_all_versions: bool,
+    ) -> Optional[TGFSFileDesc]:
+        """``fd`` checked against the replicas in live stores alone, or
+        ``None`` when a version to check has no complete one there.
+
+        While the primary is marked dead every lookup there waits out the
+        timeout first; a version with a replica in a store that answers
+        does not need it.
+        """
+        for version in versions:
+            if not await self._verify_replicas(version, live_only=True):
+                return None
+            version.part_sizes = []
+            version._size = INVALID_FILE_SIZE
+            if not include_all_versions:
+                break
+        if not versions:
+            return None
+        logger.warning(f"Primary store marked dead, serving {fd.name} from a replica")
+        # The primary copy was not looked at.
+        fd.complete = False
+        return self._point_at_readable(fd, True)
+
     async def _validate_fv(
         self, fd: TGFSFileDesc, include_all_versions: bool
     ) -> TGFSFileDesc:
         versions = fd.get_versions(exclude_invalid=True)
+
+        if self._mirror_group and self._mirror_group.primary_dead():
+            if (
+                checked := await self._validate_from_replicas(
+                    fd, versions, include_all_versions
+                )
+            ) is not None:
+                return checked
 
         # Files in the channel may be deleted manually, so we need to check if the messages for the versions exist.
         # Only ids that belong to this store are looked up here; a version
@@ -295,8 +350,51 @@ class StoreFDRepository(IFDRepository):
         empty.complete = fd.complete
         return empty
 
-    async def _get_fd_text(self, fr: TGFSFileRef) -> Optional[str]:
-        """Read the FD JSON, falling back to mirror copies if needed."""
+    async def _get_fd_text(self, fr: TGFSFileRef) -> Tuple[Optional[str], bool]:
+        """Read the FD JSON, falling back to mirror copies and then to the
+        text cached on disk; the flag tells whether a store answered.
+
+        While the primary is marked dead the cached text comes before the
+        primary, so a listing after a restart in a flood storm does not
+        wait out the timeout for every file.
+        """
+        cache_key = (fr.store or self.key, fr.message_id)
+        primary_dead = bool(self._mirror_group and self._mirror_group.primary_dead())
+
+        if primary_dead:
+            if (text := await self._read_fd_mirrors(fr)) is not None:
+                return self._remember(cache_key, text), True
+            if self._text_cache is not None and (
+                text := self._text_cache.get(*cache_key)
+            ):
+                logger.warning(
+                    f"Primary store marked dead, serving the cached file "
+                    f"descriptor for {fr.name}"
+                )
+                return text, False
+
+        if (text := await self._read_fd_primary(fr)) is not None:
+            return self._remember(cache_key, text), True
+        if not primary_dead and (text := await self._read_fd_mirrors(fr)) is not None:
+            return self._remember(cache_key, text), True
+        if (
+            not primary_dead
+            and self._text_cache is not None
+            and (text := self._text_cache.get(*cache_key))
+        ):
+            logger.warning(
+                f"No store answered for the file descriptor of {fr.name}, "
+                f"serving the cached copy"
+            )
+            return text, False
+        return None, True
+
+    def _remember(self, cache_key: Tuple[str, int], text: str) -> str:
+        if self._text_cache is not None:
+            self._text_cache.put(*cache_key, text)
+        return text
+
+    async def _read_fd_primary(self, fr: TGFSFileRef) -> Optional[str]:
         message = None
         try:
             if fr.owned_by(self.key):
@@ -309,15 +407,19 @@ class StoreFDRepository(IFDRepository):
             message = None
             if self._mirror_group:
                 self._mirror_group.mark_primary_dead()
-
         if message and message.text:
             return message.text
+        return None
 
-        if not self._mirror_group:
+    async def _read_fd_mirrors(self, fr: TGFSFileRef) -> Optional[str]:
+        if not (group := self._mirror_group):
             return None
 
-        for store_key, mirror_mid in fr.mirrors.items():
-            if (api := self._mirror_group.store_for(store_key)) is None:
+        # Stores marked dead are asked last.
+        for store_key, mirror_mid in sorted(
+            fr.mirrors.items(), key=lambda item: group.dead(item[0])
+        ):
+            if (api := group.store_for(store_key)) is None:
                 continue
             try:
                 mirror_message = (await api.get_messages([mirror_mid]))[0]
@@ -326,6 +428,7 @@ class StoreFDRepository(IFDRepository):
                     f"Could not read FD mirror {mirror_mid} in store "
                     f"{store_key} for {fr.name}: {ex}"
                 )
+                group.mark_dead(store_key)
                 continue
             if mirror_message and mirror_message.text:
                 logger.warning(
@@ -361,7 +464,7 @@ class StoreFDRepository(IFDRepository):
         # After a promotion the ref may still describe the former primary;
         # re-express it relative to this store before touching anything.
         fr.relocate(self.key)
-        text = await self._get_fd_text(fr)
+        text, fresh = await self._get_fd_text(fr)
 
         if not text:
             logging.error(
@@ -372,6 +475,8 @@ class StoreFDRepository(IFDRepository):
             return missing
 
         fd = TGFSFileDesc.from_dict(json.loads(text), name=fr.name)
+        if not fresh:
+            fd.complete = False
         for version in fd.get_versions():
             version.relocate(self.key)
         if not validate:

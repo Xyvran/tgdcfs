@@ -684,11 +684,16 @@ class ListingConfig:
     descriptor on the first listing and written back. Only safe when every
     instance that writes to the file system supports it: one that does not
     leaves the stored value unchanged when it overwrites a file.
+
+    ``descriptor_cache`` keeps the last text read of every descriptor in
+    the data directory, so a file can still be located in a mirror when
+    the primary store does not answer, also after a restart.
     """
 
     stat_in_metadata: bool = False
     validate_on_list: bool = True
     message_cache_size: int = 1024
+    descriptor_cache: bool = True
 
     DEFAULT_MESSAGE_CACHE_SIZE = 1024
 
@@ -704,6 +709,7 @@ class ListingConfig:
             stat_in_metadata=bool(data.get("stat_in_metadata", False)),
             validate_on_list=bool(data.get("validate_on_list", True)),
             message_cache_size=size,
+            descriptor_cache=bool(data.get("descriptor_cache", True)),
         )
 
 

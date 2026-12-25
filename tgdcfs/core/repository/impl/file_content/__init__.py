@@ -305,9 +305,11 @@ class StoreFileContentRepository(IFileContentRepository):
         """Every layout a read can be served from, in order of preference.
 
         The primary layout comes first, with the primary tried before
-        the aligned mirrors for every part (reversed while the primary is
-        marked dead). Replicas follow. A store named in the read
-        preference moves to the front of its list.
+        the aligned mirrors for every part. Replicas follow. A store named
+        in the read preference moves to the front of its list. A store
+        marked dead goes behind the live ones, and a layout made only of
+        dead stores behind the layouts that still have a live one -- with
+        both Telegram stores flooding, a Discord replica is read first.
         """
         layouts: List[Layout] = []
         group = self._mirror_group
@@ -324,9 +326,7 @@ class StoreFileContentRepository(IFileContentRepository):
                         store = group.store_for(key)
                         if store and i < len(ids) and ids[i] > 0:
                             sources.append((store, ids[i]))
-                    if group.primary_dead() and len(sources) > 1:
-                        sources = sources[1:] + sources[:1]
-                sources.sort(key=lambda pair: self._preference_rank(pair[0].key))
+                sources.sort(key=lambda pair: self._source_rank(pair[0].key))
                 candidates.append(sources)
             layouts.append(Layout(list(fv.part_sizes), candidates, "primary"))
 
@@ -350,14 +350,18 @@ class StoreFileContentRepository(IFileContentRepository):
         layouts.sort(
             key=lambda layout: min(
                 (
-                    self._preference_rank(store.key)
+                    self._source_rank(store.key)
                     for sources in layout.candidates
                     for store, _ in sources
                 ),
-                default=len(self._read_preference),
+                default=(False, len(self._read_preference)),
             )
         )
         return layouts
+
+    def _source_rank(self, store_key: str) -> tuple[bool, int]:
+        dead = self._mirror_group is not None and self._mirror_group.dead(store_key)
+        return dead, self._preference_rank(store_key)
 
     def _preference_rank(self, store_key: str) -> int:
         try:
@@ -389,8 +393,8 @@ class StoreFileContentRepository(IFileContentRepository):
                 return
             except Exception as ex:
                 last_ex = ex
-                if store is self._store and self._mirror_group:
-                    self._mirror_group.mark_primary_dead()
+                if self._mirror_group:
+                    self._mirror_group.mark_dead(store.key)
                 logger.warning(
                     f"Downloading part {part_idx} (message {mid}) of layout "
                     f"'{layout.label}' from store {store.key} failed: {ex}"

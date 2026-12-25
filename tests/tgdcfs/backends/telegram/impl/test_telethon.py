@@ -749,6 +749,48 @@ class TestTelethonAPI:
         assert len(attempts) == 3
 
     @pytest.mark.asyncio
+    async def test_get_messages_gives_up_on_a_lookup_without_answer(
+        self, telethon_api, mock_chat, mocker
+    ):
+        """Telethon sleeps through a flood wait instead of raising; the
+        lookup fails after the stall timeout so the caller can fail over."""
+        mocker.patch(
+            "tgdcfs.backends.telegram.impl.telethon.stall_limits",
+            return_value=(0.05, 3),
+        )
+
+        async def flood_wait(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        telethon_api._client.get_messages.side_effect = flood_wait
+
+        with pytest.raises(TechnicalError, match="no answer within 0.05s"):
+            await telethon_api.get_messages(
+                GetMessagesReq(chat=mock_chat, message_ids=[1])
+            )
+
+    @pytest.mark.asyncio
+    async def test_download_file_fails_when_the_document_lookup_hangs(
+        self, telethon_api, mock_chat, mocker
+    ):
+        mocker.patch(
+            "tgdcfs.backends.telegram.impl.telethon.stall_limits",
+            return_value=(0.05, 3),
+        )
+
+        async def flood_wait(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        telethon_api._client.get_messages.side_effect = flood_wait
+
+        with pytest.raises(TechnicalError, match="no answer within"):
+            resp = await telethon_api.download_file(
+                DownloadFileReq(chat=mock_chat, message_id=54321, begin=0, end=5)
+            )
+            async for _ in resp.chunks:
+                pass
+
+    @pytest.mark.asyncio
     async def test_download_file_message_without_document(
         self, telethon_api, mock_chat, mock_message
     ):

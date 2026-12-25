@@ -7,6 +7,7 @@ from tgdcfs.config import (
     FilesystemConfig,
     MetadataType,
     StoreConfig,
+    expand_path,
 )
 from tgdcfs.core.api import (
     DirectoryApi,
@@ -23,6 +24,10 @@ from tgdcfs.core.repository.impl import (
     PinnedMessageMetadataRepository,
     StoreFDRepository,
     StoreFileContentRepository,
+)
+from tgdcfs.core.repository.impl.fd.text_cache import FDTextCache
+from tgdcfs.core.repository.impl.fd.text_cache import (
+    cache_file_name as fd_cache_file_name,
 )
 from tgdcfs.core.repository.interface import (
     IFDRepository,
@@ -151,10 +156,14 @@ class Client:
 
                 path_name_key = derive_path_name_key(master.key)
 
+        text_cache: Optional[FDTextCache] = None
+        if config.tgdcfs.listing.descriptor_cache:
+            text_cache = FDTextCache(expand_path(fd_cache_file_name(store.key)))
         fd_repo = StoreFDRepository(
             store,
             mirror_group=mirror_group,
             local_versions=cache.complete if cache is not None else None,
+            text_cache=text_cache,
         )
 
         metadata_cfg = filesystem.metadata
