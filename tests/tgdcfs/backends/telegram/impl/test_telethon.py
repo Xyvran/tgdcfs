@@ -766,7 +766,7 @@ class TestTelethonAPI:
 
         with pytest.raises(TechnicalError, match="no answer within 0.05s"):
             await telethon_api.get_messages(
-                GetMessagesReq(chat=mock_chat, message_ids=[1])
+                GetMessagesReq(chat=mock_chat, message_ids=(1,))
             )
 
     @pytest.mark.asyncio
