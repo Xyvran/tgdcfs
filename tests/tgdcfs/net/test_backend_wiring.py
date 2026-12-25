@@ -151,6 +151,16 @@ class TestTelegramLoginErrors:
         assert "boom" in message
         assert "secret" not in message
 
+    async def test_loopback_proxy_error_explains_containers(self, mocker):
+        mocker.patch.object(
+            telegram_factory, "_login", AsyncMock(side_effect=ConnectionError("boom"))
+        )
+        config = telegram_config(
+            proxy=parse_proxy("socks5h://127.0.0.1:40000", "proxy.test")
+        )
+        with pytest.raises(TechnicalError, match="boom.*is the container itself"):
+            await telegram_factory.login(config)
+
     async def test_non_network_error_is_not_blamed_on_the_proxy(self, mocker):
         mocker.patch.object(
             telegram_factory,

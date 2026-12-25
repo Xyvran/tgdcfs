@@ -22,10 +22,13 @@ block is meant to be the single source of truth.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import ipaddress
 import logging
 import os
+import socket
 import ssl
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -516,6 +519,44 @@ def is_proxy_network_error(ex: BaseException) -> bool:
     except ImportError:  # pragma: no cover
         pass
     return isinstance(ex, OSError) and ex.filename is None
+
+
+async def proxy_address_hint(cfg: ProxyConfig, timeout: float = 5.0) -> str:
+    """A hint for the two proxy addresses that go wrong inside a container.
+
+    Loopback is the container itself there, and on Linux
+    ``host.docker.internal`` only exists when it is added. Returns an empty
+    string when the address of the proxy looks fine. Only meant for error
+    messages, so it never raises on a failing lookup.
+    """
+    try:
+        loopback = ipaddress.ip_address(cfg.host).is_loopback
+    except ValueError:
+        loopback = cfg.host.lower() == "localhost"
+    if loopback:
+        return (
+            f"If tgdcfs runs in a container, {cfg.host} is the container itself, "
+            f"not the host; see 'Proxy' in the README"
+        )
+    try:
+        await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(
+                cfg.host, cfg.port, type=socket.SOCK_STREAM
+            ),
+            timeout,
+        )
+    except socket.gaierror:
+        hint = f"The proxy host name '{cfg.host}' cannot be resolved"
+        if cfg.host.lower() == "host.docker.internal":
+            hint += (
+                "; on Linux start the container with "
+                "--add-host=host.docker.internal:host-gateway"
+            )
+        return hint
+    except (OSError, UnicodeError, asyncio.TimeoutError):
+        # UnicodeError: a name that cannot be encoded for DNS.
+        pass
+    return ""
 
 
 # -- TLS to the proxy -----------------------------------------------------
