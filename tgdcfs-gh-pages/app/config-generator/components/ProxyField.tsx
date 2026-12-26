@@ -35,6 +35,7 @@ const SLOT_LABELS: Record<Slot, string> = {
   telegram: "Telegram",
   discord: "Discord",
   github: "GitHub (metadata)",
+  gitlab: "GitLab (metadata)",
 };
 
 const SCHEME_LABELS: Record<ProxyScheme, string> = {

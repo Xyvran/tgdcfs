@@ -59,3 +59,20 @@ class DirectoryIsNotEmpty(BusinessError):
             cause=message,
             http_error=HTTPStatus.BAD_REQUEST,
         )
+
+
+class MetadataRouteProtected(BusinessError):
+    """A folder that is (or holds) the root of a metadata route is moved or
+    deleted; the routes are fixed by the configuration."""
+
+    def __init__(self, path: str):
+        message = (
+            f"'{path}' is or contains the root of a metadata route "
+            f"(metadata.routes) and cannot be moved or deleted"
+        )
+        super().__init__(
+            message=message,
+            code=ErrorCode.METADATA_ROUTE_PROTECTED,
+            cause=message,
+            http_error=HTTPStatus.FORBIDDEN,
+        )

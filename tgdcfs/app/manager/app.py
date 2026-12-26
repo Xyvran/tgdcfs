@@ -99,6 +99,13 @@ def create_manager_app(
                 "read_sources": list(fs.read_sources),
                 "write_ack": fs.write_ack,
                 "metadata": fs.metadata.type.value,
+                # Writer, generation and state of every metadata backend
+                # when the tree is replicated (``metadata.backends``).
+                "metadata_replication": (
+                    client.metadata_api.status()
+                    if client is not None and client.metadata_api is not None
+                    else None
+                ),
                 "primary_dead": bool(
                     client
                     and client.mirror_group

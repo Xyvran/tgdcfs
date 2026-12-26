@@ -329,7 +329,13 @@ class TestProxiesConfig:
 
     def test_unknown_service(self):
         with pytest.raises(ValueError, match="unknown key"):
-            ProxiesConfig.from_dict({"gitlab": "socks5://h:1"})
+            ProxiesConfig.from_dict({"dropbox": "socks5://h:1"})
+
+    def test_gitlab_has_its_own_proxy_and_follows_default(self):
+        own = ProxiesConfig.from_dict({"gitlab": "socks5://h:1"})
+        assert own.gitlab is not None and own.github is None
+        default = ProxiesConfig.from_dict({"default": "http://h:2"})
+        assert default.gitlab == default.github
 
     def test_not_a_mapping(self):
         with pytest.raises(ValueError, match="expected a mapping"):

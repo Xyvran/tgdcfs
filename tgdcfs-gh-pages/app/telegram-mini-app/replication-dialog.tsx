@@ -21,8 +21,59 @@ import { useCallback, useEffect, useState } from "react";
 import ManagerClient, {
   CacheStats,
   FilesystemInfo,
+  MetadataGroupStatus,
+  MetadataReplication,
   ReplicationQueue,
 } from "./manager-client";
+
+// The groups of a replicated tree: one, or one per route.
+const metadataGroups = (
+  replication: MetadataReplication
+): (MetadataGroupStatus & { path?: string })[] =>
+  "routes" in replication ? replication.routes : [replication];
+
+function MetadataStatus({ replication }: { replication: MetadataReplication }) {
+  return (
+    <Box sx={{ mt: 1 }}>
+      {metadataGroups(replication).map((group) => (
+        <Box key={group.path ?? "/"} sx={{ mb: 1 }}>
+          <Typography variant="body2">
+            Metadata{group.path ? ` ${group.path}` : ""}: generation{" "}
+            <b>{group.generation ?? "none"}</b>, writer <b>{group.writer}</b>
+            {group.pending ? ", replication pending" : ""}
+          </Typography>
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, mt: 0.5 }}>
+            {group.backends.map((backend) => (
+              <Chip
+                key={backend.name}
+                size="small"
+                variant={backend.role === "writer" ? "filled" : "outlined"}
+                color={
+                  !backend.reachable
+                    ? "error"
+                    : backend.behind
+                      ? "warning"
+                      : "success"
+                }
+                title={backend.last_error ?? undefined}
+                label={
+                  `${backend.name} (${backend.type})` +
+                  (backend.generation !== null ? ` · gen ${backend.generation}` : "") +
+                  (backend.latency_ms !== null ? ` · ${backend.latency_ms} ms` : "") +
+                  (!backend.reachable
+                    ? " · unreachable"
+                    : backend.behind
+                      ? " · behind"
+                      : "")
+                }
+              />
+            ))}
+          </Box>
+        </Box>
+      ))}
+    </Box>
+  );
+}
 
 const formatBytes = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`;
@@ -173,6 +224,9 @@ export default function ReplicationDialog({
                       }`
                     : ""}
                 </Typography>
+                {info.metadata_replication && (
+                  <MetadataStatus replication={info.metadata_replication} />
+                )}
                 {info.mirrors.length > 0 && (
                   <>
                     <Typography variant="body2" sx={{ mt: 1 }}>

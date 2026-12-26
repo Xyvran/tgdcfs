@@ -13,6 +13,7 @@ import {
   EncryptionConfig,
   PassphraseSource,
 } from "./components/EncryptionField";
+import { readMetadataYaml } from "./metadata";
 import { proxySettingsFromYaml } from "./proxy";
 import {
   CACHE_DEFAULTS,
@@ -22,7 +23,6 @@ import {
   FilesystemConfig,
   LISTING_DEFAULTS,
   ListingConfig,
-  MetadataType,
   MirrorMode,
   StoreConfig,
   SyncMode,
@@ -110,7 +110,6 @@ class Notes {
   }
 }
 
-const METADATA_TYPES: readonly MetadataType[] = ["pinned_message", "github_repo"];
 const MIRROR_MODES: readonly MirrorMode[] = ["auto", "forward", "reupload"];
 const SYNC_MODES: readonly SyncMode[] = ["inline", "background", "tee"];
 const WRITE_ACKS: readonly WriteAck[] = ["primary", "cache"];
@@ -119,19 +118,21 @@ const readMetadata = (
   path: string,
   raw: unknown,
   notes: Notes
-): FilesystemConfig["metadata"] => {
-  const data = asMapping(raw);
-  notes.unknownKeys(path, data, ["name", "type", "github_repo"]);
-  const github = asMapping(data.github_repo);
-  return {
-    type: notes.choice(`${path}.type`, data.type, METADATA_TYPES, "pinned_message"),
-    github_repo: {
-      repo: asString(github.repo),
-      commit: asString(github.commit, "master"),
-      access_token: asString(github.access_token),
+): FilesystemConfig["metadata"] =>
+  readMetadataYaml(
+    {
+      asMapping,
+      asString,
+      asBoolean,
+      asList,
+      unknownKeys: (where, data, known) => notes.unknownKeys(where, data, known),
+      choice: (where, value, allowed, fallback) =>
+        notes.choice(where, value, allowed, fallback),
+      add: (line) => notes.add(line),
     },
-  };
-};
+    path,
+    raw
+  );
 
 // ``stores`` and ``filesystems`` as written today.
 const readStoresAndFilesystems = (

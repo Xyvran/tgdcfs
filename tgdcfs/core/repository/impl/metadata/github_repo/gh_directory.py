@@ -211,7 +211,9 @@ class GithubDirectory(TGFSDirectory):
     @property
     def _github_path(self) -> str:
         """Get the GitHub repository path for this directory"""
-        if self.parent is None:
+        # The root of a metadata route hangs in another backend's tree but
+        # is the root of its own repo.
+        if self.parent is None or getattr(self, "route_root", False):
             return ""
 
         if isinstance(self.parent, GithubDirectory):

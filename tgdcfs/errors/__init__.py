@@ -5,6 +5,7 @@ from .path import (
     FileOrDirectoryDoesNotExist,
     InvalidName,
     InvalidPath,
+    MetadataRouteProtected,
 )
 from .telegram import FileSizeTooLarge, MessageNotFound
 from .tgdcfs import (
@@ -25,6 +26,7 @@ __all__ = [
     "FileOrDirectoryDoesNotExist",
     "InvalidName",
     "InvalidPath",
+    "MetadataRouteProtected",
     "FileSizeTooLarge",
     "MessageNotFound",
     "MetadataNotFound",

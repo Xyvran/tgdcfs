@@ -19,6 +19,9 @@ class TestManagerApp:
             supports_server_copy=True,
         )
         client.mirror_group = None
+        # A single metadata backend reports no replication state.
+        client.metadata_api = mocker.Mock()
+        client.metadata_api.status.return_value = None
         return client
 
     @pytest.fixture
@@ -86,6 +89,7 @@ class TestManagerApp:
                 "read_sources": [],
                 "write_ack": "primary",
                 "metadata": "pinned_message",
+                "metadata_replication": None,
                 "primary_dead": False,
             }
         }

@@ -64,8 +64,33 @@ export interface FilesystemInfo {
   read_sources?: string[];
   write_ack?: string;
   metadata: string;
+  // Present when the tree is kept in several metadata backends.
+  metadata_replication?: MetadataReplication | null;
   primary_dead: boolean;
 }
+
+export interface MetadataBackendStatus {
+  name: string;
+  type: string;
+  role: "writer" | "replica";
+  generation: number | null;
+  latency_ms: number | null;
+  reachable: boolean;
+  behind: boolean;
+  last_error: string | null;
+}
+
+export interface MetadataGroupStatus {
+  generation: number | null;
+  writer: string;
+  pending: boolean;
+  backends: MetadataBackendStatus[];
+}
+
+// One group for the whole tree, or one per route (``routes``).
+export type MetadataReplication =
+  | MetadataGroupStatus
+  | { routes: (MetadataGroupStatus & { path: string })[] };
 
 export default class ManagerClient {
   private baseUrl: string;

@@ -167,8 +167,10 @@ class TestMain:
         mock_clients = mocker.Mock()
         stats = mocker.Mock()
         stats.close = mocker.AsyncMock()
+        metadata_api = mocker.Mock()
+        metadata_api.close = mocker.AsyncMock()
         mock_clients.values.return_value = [
-            mocker.Mock(file_api=mocker.Mock(stats=stats))
+            mocker.Mock(file_api=mocker.Mock(stats=stats), metadata_api=metadata_api)
         ]
         mock_app = mocker.Mock()
 
@@ -189,3 +191,4 @@ class TestMain:
         assert mock_create_app.call_args.kwargs["backfill_state"].runs() == []
         mock_run_server.assert_called_once_with(mock_app, "0.0.0.0", 9000, "TGDCFS")
         stats.close.assert_awaited_once()
+        metadata_api.close.assert_awaited_once()

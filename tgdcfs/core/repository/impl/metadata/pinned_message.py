@@ -1,9 +1,14 @@
 import json
-from typing import AsyncIterator, Dict, Optional
+from typing import AsyncIterator, Dict, Optional, Tuple
 
 from tgdcfs.backends.base import IStore
 from tgdcfs.core.mirror import MirrorGroup
-from tgdcfs.core.model import TGFSDirectory, TGFSFileVersion, TGFSMetadata
+from tgdcfs.core.model import (
+    MetadataGeneration,
+    TGFSDirectory,
+    TGFSFileVersion,
+    TGFSMetadata,
+)
 from tgdcfs.core.repository.interface import IFileContentRepository, IMetaDataRepository
 from tgdcfs.errors import (
     MetadataNotInitialized,
@@ -41,12 +46,21 @@ class PinnedMessageMetadataRepository(IMetaDataRepository):
         self._message_id: Optional[int] = None
         # Mirror store key -> message id of the pinned metadata copy there.
         self._mirror_message_ids: Dict[str, int] = {}
+        # What ``read_generation`` downloaded, handed to the next ``get``:
+        # the stamp sits inside the blob, so reading it costs the whole
+        # download and the tree comes with it.
+        self._prefetched: Optional[Tuple[int, TGFSMetadata]] = None
 
     async def push(self) -> None:
         if not self.metadata:
             raise MetadataNotInitialized()
 
-        buffer = json.dumps(self.metadata.to_dict()).encode()
+        data = self._serialize()
+        if self.generation is not None:
+            # Next to the tree, so blob and stamp can never disagree.
+            # Readers that do not know the key ignore it.
+            data["generation"] = self.generation.to_dict()
+        buffer = json.dumps(data).encode()
         # The reader below treats the pinned document as a single part, so
         # the blob has to fit one message of the store. That is 2 GiB on
         # Telegram and a few tens of megabytes on Discord.
@@ -104,6 +118,21 @@ class PinnedMessageMetadataRepository(IMetaDataRepository):
         return await self._message_api.get_pinned_message()
 
     async def get(self) -> TGFSMetadata:
+        if self._prefetched is not None:
+            message_id, metadata = self._prefetched
+            self._prefetched = None
+            self._message_id = message_id
+            return metadata
+        message_id, metadata, generation = await self._load()
+        self._message_id = message_id
+        self.generation = generation
+        return metadata
+
+    async def _load(
+        self,
+    ) -> Tuple[int, TGFSMetadata, Optional[MetadataGeneration]]:
+        """Download the pinned blob (creating an empty tree when there is
+        none) and parse it."""
         try:
             pinned_message = await self._message_api.get_pinned_message()
         except NoPinnedMessage:
@@ -115,18 +144,49 @@ class PinnedMessageMetadataRepository(IMetaDataRepository):
         # A throwaway version around the metadata blob: never cache it.
         temp_fv.cacheable = False
 
-        metadata = TGFSMetadata.from_dict(
-            json.loads(
-                await self._read_all(
-                    await self._fc_repo.get(
-                        temp_fv,
-                        begin=0,
-                        end=-1,
-                        name=self.METADATA_FILE_NAME,
-                    )
+        data = json.loads(
+            await self._read_all(
+                await self._fc_repo.get(
+                    temp_fv,
+                    begin=0,
+                    end=-1,
+                    name=self.METADATA_FILE_NAME,
                 )
             )
         )
+        return (
+            pinned_message.message_id,
+            TGFSMetadata.from_dict(data),
+            MetadataGeneration.from_dict(data.get("generation")),
+        )
 
-        self._message_id = pinned_message.message_id
-        return metadata
+    # -- replication -------------------------------------------------------
+
+    async def read_generation(self) -> Optional[MetadataGeneration]:
+        message_id, metadata, generation = await self._load()
+        self._message_id = message_id
+        self._prefetched = (message_id, metadata)
+        self.generation = generation
+        return generation
+
+    async def write_generation(self, generation: MetadataGeneration) -> None:
+        self.generation = generation
+        await self.push()
+
+    async def apply_snapshot(
+        self, snapshot: dict, generation: MetadataGeneration
+    ) -> None:
+        if self._message_id is None:
+            # Edit the blob that is pinned already instead of pinning a
+            # second one next to it.
+            try:
+                self._message_id = (
+                    await self._message_api.get_pinned_message()
+                ).message_id
+            except NoPinnedMessage:
+                pass
+        self._prefetched = None
+        self.metadata = TGFSMetadata.from_dict(snapshot)
+        self._tree_has_stats = None
+        self.generation = generation
+        await self.push()

@@ -13,7 +13,15 @@ from tgdcfs.errors import DirectoryIsNotEmpty
 class TestDirectoryApi:
     @pytest.fixture
     def mock_metadata_api(self, mocker):
-        return mocker.AsyncMock(spec=MetaDataApi)
+        api = mocker.AsyncMock(spec=MetaDataApi)
+        api.check_removable = mocker.Mock()
+
+        async def move_dir(directory, to_parent, name=None):
+            await directory.move_to_async(to_parent, name)
+            return directory
+
+        api.move_dir.side_effect = move_dir
+        return api
 
     @pytest.fixture
     def mock_file_api(self, mocker):

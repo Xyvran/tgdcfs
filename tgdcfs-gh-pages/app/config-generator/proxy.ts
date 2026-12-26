@@ -22,11 +22,12 @@ export const PROXY_SCHEMES: readonly ProxyScheme[] = [
   "mtproto",
 ];
 
-export type ProxyService = "telegram" | "discord" | "github";
+export type ProxyService = "telegram" | "discord" | "github" | "gitlab";
 export const PROXY_SERVICES: readonly ProxyService[] = [
   "telegram",
   "discord",
   "github",
+  "gitlab",
 ];
 
 // "default": use proxy.default (key left out); "direct": no proxy, also
@@ -59,6 +60,7 @@ export interface ProxySettings {
   telegram: ProxyEntry;
   discord: ProxyEntry;
   github: ProxyEntry;
+  gitlab: ProxyEntry;
 }
 
 export const newProxyEntry = (mode: ProxyMode): ProxyEntry => ({
@@ -85,6 +87,7 @@ export const defaultProxySettings = (): ProxySettings => ({
   telegram: newProxyEntry("default"),
   discord: newProxyEntry("default"),
   github: newProxyEntry("default"),
+  gitlab: newProxyEntry("default"),
 });
 
 // -- MTProxy secrets ---------------------------------------------------------
@@ -260,6 +263,7 @@ export const proxySettingsErrors = (
     telegram: proxyEntryErrors(settings.telegram, "telegram", telegramLib),
     discord: proxyEntryErrors(settings.discord, "discord", telegramLib),
     github: proxyEntryErrors(settings.github, "github", telegramLib),
+    gitlab: proxyEntryErrors(settings.gitlab, "gitlab", telegramLib),
   };
   if (settings.enabled && telegramInheritsUnsupportedDefault(settings, telegramLib)) {
     result.default.scheme =
@@ -336,7 +340,7 @@ export const proxySettingsToYaml = (
     Object.keys(errors[slot]).length === 0;
   const block: Record<string, unknown> = {};
   // The Pyrofork/https conflict is shown on the default slot, but it only
-  // concerns Telegram: Discord and GitHub still get the default, and
+  // concerns Telegram: Discord, GitHub and GitLab still get the default, and
   // Telegram is opted out of it (the form still shows the error).
   const telegramConflict = telegramInheritsUnsupportedDefault(settings, telegramLib);
   const hasDefault =
