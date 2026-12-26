@@ -1,11 +1,13 @@
 import asyncio
+import json
 
 import pytest
 
-from tgdcfs.core.model import MetadataGeneration
+from tgdcfs.core.model import MetadataGeneration, TGFSDirectory
 from tgdcfs.core.repository.impl.metadata.replicated import (
     BackendState,
     ReplicatedMetadataRepository,
+    _graft,
 )
 from tgdcfs.errors import TechnicalError
 
@@ -78,10 +80,10 @@ class TestStartup:
         assert file_names(replica.stored) == ["keep.txt"]
 
     @pytest.mark.asyncio
-    async def test_a_writer_behind_is_caught_up_first(self, cleanup):
+    async def test_a_writer_behind_is_caught_up_first(self, cleanup, tmp_path):
         writer = FakeBackend(tree_with("old.txt"), gen(3))
         replica = FakeBackend(tree_with("new.txt"), gen(5))
-        repo = group(writer, replica)
+        repo = group(writer, replica, conflict_dir=str(tmp_path))
         cleanup.append(repo)
 
         await repo.init()
@@ -121,10 +123,10 @@ class TestStartup:
         assert fast.gets == 0
 
     @pytest.mark.asyncio
-    async def test_stale_replicas_are_caught_up(self, cleanup):
+    async def test_stale_replicas_are_caught_up(self, cleanup, tmp_path):
         writer = FakeBackend(tree_with("x"), gen(4))
         stale = FakeBackend(tree_with("old"), gen(2))
-        repo = group(writer, stale)
+        repo = group(writer, stale, conflict_dir=str(tmp_path))
         cleanup.append(repo)
 
         await repo.init()
@@ -343,6 +345,186 @@ class TestPromotion:
         writer.fail = replica.fail = True
         with pytest.raises(TechnicalError, match="no replica could take over"):
             await repo.push()
+
+
+def saved_trees(tmp_path) -> list:
+    return [file_names(json.loads(p.read_text())) for p in tmp_path.iterdir()]
+
+
+class TestUnseenChanges:
+    """A backend may come back holding changes nobody else has."""
+
+    @pytest.fixture(params=[FakeBackend, FakeOwningBackend])
+    def stale_writer(self, request):
+        return request.param(tree_with("old"), gen(10))
+
+    @pytest.fixture
+    def newer(self):
+        # Was promoted while the writer was down, and is down itself now.
+        backend = FakeBackend(tree_with("old", "new"), gen(12, "b"))
+        backend.fail = True
+        return backend
+
+    @pytest.mark.asyncio
+    async def test_a_newer_tree_is_taken_over(
+        self, cleanup, tmp_path, stale_writer, newer
+    ):
+        repo = group(
+            stale_writer, newer, health_interval=FLUSH, conflict_dir=str(tmp_path)
+        )
+        cleanup.append(repo)
+        await repo.init()
+        root = repo.root()
+        await settle()
+        assert stamp_of(stale_writer).generation == 10
+
+        newer.fail = False
+        await settle()
+
+        assert repo.root() is root
+        assert sorted(f.name for f in root.files) == ["new", "old"]
+        assert file_names(stale_writer.stored) == ["new", "old"]
+        assert file_names(newer.stored) == ["new", "old"]
+        assert stamp_of(stale_writer).generation == 13
+        assert stamp_of(newer).generation == 13
+        assert saved_trees(tmp_path) == []
+
+    @pytest.mark.asyncio
+    async def test_restarts_do_not_outrun_a_missing_backend(self, stale_writer, newer):
+        for _ in range(3):
+            repo = group(stale_writer, newer)
+            await repo.init()
+            await settle()
+            await repo.close()
+
+        assert stamp_of(stale_writer).generation == 10
+
+    @pytest.mark.asyncio
+    async def test_after_a_write_the_other_tree_is_saved(
+        self, cleanup, tmp_path, stale_writer, newer
+    ):
+        repo = group(
+            stale_writer, newer, health_interval=FLUSH, conflict_dir=str(tmp_path)
+        )
+        cleanup.append(repo)
+        await repo.init()
+        repo.root().create_file_ref("mine", 900)
+        await repo.push()
+        await settle()
+
+        newer.fail = False
+        await settle()
+
+        assert file_names(newer.stored) == ["mine", "old"]
+        assert saved_trees(tmp_path) == [["new", "old"]]
+        assert repo.status()["backends"][1]["behind"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_restart_after_a_write_saves_it_too(
+        self, cleanup, tmp_path, stale_writer, newer
+    ):
+        stale_writer.stored = tree_with("old", "mine")
+        stale_writer.stored_generation = gen(15)
+        newer.stored = tree_with("old", "mine", "new")
+        newer.fail = False
+        repo = group(stale_writer, newer, conflict_dir=str(tmp_path))
+        cleanup.append(repo)
+
+        await repo.init()
+        await settle()
+
+        assert file_names(newer.stored) == ["mine", "old"]
+        assert saved_trees(tmp_path) == [["mine", "new", "old"]]
+
+    @pytest.mark.asyncio
+    async def test_it_is_left_alone_when_it_cannot_be_saved(
+        self, cleanup, tmp_path, stale_writer, newer
+    ):
+        blocked = tmp_path / "file"
+        blocked.write_text("")
+        repo = group(
+            stale_writer, newer, health_interval=FLUSH, conflict_dir=str(blocked)
+        )
+        cleanup.append(repo)
+        await repo.init()
+        repo.root().create_file_ref("mine", 900)
+        await repo.push()
+        newer.fail = False
+        await settle()
+
+        assert file_names(newer.stored) == ["new", "old"]
+        assert repo.status()["backends"][1]["behind"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_write_during_the_takeover_wins(
+        self, cleanup, tmp_path, stale_writer, newer
+    ):
+        repo = group(
+            stale_writer, newer, health_interval=FLUSH, conflict_dir=str(tmp_path)
+        )
+        cleanup.append(repo)
+        await repo.init()
+        original = stale_writer.apply_snapshot
+        wrote: list = []
+
+        async def apply(snapshot, generation):
+            await original(snapshot, generation)
+            if not wrote:
+                wrote.append(True)
+                repo.root().create_file_ref("mine", 900)
+
+        stale_writer.apply_snapshot = apply  # type: ignore[method-assign]
+        newer.fail = False
+        await asyncio.sleep(FLUSH * 10)
+
+        assert sorted(f.name for f in repo.root().files) == ["mine", "old"]
+        assert file_names(stale_writer.stored) == ["mine", "old"]
+        assert file_names(newer.stored) == ["mine", "old"]
+        assert saved_trees(tmp_path) == [["new", "old"]]
+
+    @pytest.mark.asyncio
+    async def test_unreplicated_writes_of_a_failed_writer_are_saved(
+        self, cleanup, tmp_path
+    ):
+        writer = FakeBackend(tree_with("x"), gen(3))
+        replica = FakeBackend(tree_with("x"), gen(3))
+        repo = group(writer, replica, health_interval=FLUSH, conflict_dir=str(tmp_path))
+        cleanup.append(repo)
+        await repo.init()
+
+        writer.fail = True
+        await repo.push()
+        assert repo.writer.name == "b"
+        writer.stored = tree_with("x", "late")
+        writer.fail = False
+        await settle()
+
+        assert file_names(writer.stored) == ["x"]
+        assert saved_trees(tmp_path) == [["late", "x"]]
+
+
+class TestGraft:
+    def test_objects_both_trees_have_are_kept(self):
+        old, new = TGFSDirectory.root_dir(), TGFSDirectory.root_dir()
+        kept, gone = old.create_dir("kept"), old.create_dir("gone")
+        ref = kept.create_file_ref("same", 1)
+        mounted = old.create_dir("holder").create_dir("route")
+        setattr(mounted, "route_root", True)
+        gone.create_file_ref("f", 2)
+        other = new.create_dir("kept")
+        other.create_file_ref("same", 1)
+        added = other.create_file_ref("added", 3)
+        new.create_dir("fresh")
+
+        _graft(old, new)
+
+        assert [c.name for c in old.children] == ["kept", "fresh", "holder"]
+        assert old.children[0] is kept
+        assert kept.files[0] is ref
+        assert added.location is kept
+        assert kept.find_files(["added"]) == [added]
+        assert old.children[1].parent is old
+        assert old.children[2].children[0] is mounted
 
 
 class TestStatus:

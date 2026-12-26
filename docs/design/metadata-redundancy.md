@@ -137,10 +137,38 @@ role, generation, reachability, latency and the last error.
   the health check once it answers again.
 - After a restart the configured writer is used again: it is caught up
   with the newest snapshot first.
-- Operations that only the old writer held when it failed are lost.
-  The window is at most `flush_interval_seconds` for operations already
-  acknowledged, and none for the failed push itself, which the new
-  writer receives from memory.
+- Operations that only the old writer held when it failed are missing
+  from the new writer. The window is at most `flush_interval_seconds` for
+  operations already acknowledged, and none for the failed push itself,
+  which the new writer receives from memory. The old writer's tree is
+  saved before it is caught up, see below.
+
+## Backends that may hold unseen changes
+
+The generation alone cannot protect a backend that was unreachable when
+the tree was loaded. Example: `pin` was promoted and reached generation
+12, then the process restarts while `pin` is down. `gh` is served at
+generation 10, and after a few writes its counter is past 12.
+
+Every backend is therefore *verified* or not. It is verified when it held
+the loaded generation at startup, or once this process has read it. A
+writer that fails loses the mark. An unverified replica gets no snapshot;
+after each flush and on every health check it is read first:
+
+1. Its generation is newer than the loaded one and nothing was written
+   since: its tree is taken over. Folder and file objects that both trees
+   have are kept, so an upload in flight lands in the served tree.
+2. Otherwise the current tree stays. If the backend lists file entries
+   (path and descriptor id) the current tree lacks, its tree is saved to
+   `metadata-conflicts/` in the data directory before the snapshot is
+   applied. Those entries may also be files deleted since, so nothing is
+   merged automatically.
+3. If saving fails, the backend is not touched and stays behind.
+
+The same check runs before a configured writer that is behind is caught
+up at startup, and before an unverified replica is promoted. A backend
+that is merely unreachable at startup does not raise the generation, so
+repeated restarts cannot outrun it.
 
 ## Per-directory routing
 

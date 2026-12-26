@@ -3,7 +3,12 @@
 from typing import Optional
 
 from tgdcfs.backends.base import IStore
-from tgdcfs.config import MetadataBackendConfig, MetadataConfig, MetadataType
+from tgdcfs.config import (
+    MetadataBackendConfig,
+    MetadataConfig,
+    MetadataType,
+    expand_path,
+)
 from tgdcfs.core.mirror import MirrorGroup
 from tgdcfs.core.repository.interface import IFileContentRepository, IMetaDataRepository
 from tgdcfs.net.proxy import ProxiesConfig
@@ -104,6 +109,7 @@ def build_metadata_repository(
             health_interval=config.health_interval_seconds,
             auto_promote=config.auto_promote,
             fingerprint_pushes=routed,
+            conflict_dir=expand_path("metadata-conflicts"),
         )
 
     if not routed:

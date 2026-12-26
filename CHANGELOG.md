@@ -118,6 +118,9 @@ the fact on the commits that shipped them.
   startup the tree is loaded from the fastest backend holding the newest
   generation, backends that are behind are caught up, and a failing
   writer is replaced by the most current replica while the process runs.
+  A backend that was missing at startup is read before it is caught up:
+  a newer tree is taken over, and a tree with files the current one lacks
+  is saved to `metadata-conflicts/` in the data directory first.
   A route's folder and the folders above it cannot be moved, renamed or
   deleted (new error code 19, `MetadataRouteProtected`, HTTP 403). The
   short form `metadata: {type: ...}` is unchanged. See "Metadata

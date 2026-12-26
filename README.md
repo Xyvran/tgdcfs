@@ -445,6 +445,14 @@ filesystems:
   caught up once it answers again; after a restart the configured
   writer is used again. Set `auto_promote: false` to fail writes
   instead.
+* **Nothing unseen is overwritten.** A backend that was unreachable at
+  startup, or that was the writer when it failed, may hold changes no
+  other backend has. Its tree is read before it is caught up. If it is
+  newer and nothing was written since the start, it is taken over.
+  Otherwise the current tree stays, and if the other one lists files the
+  current one lacks (written during an outage, or deleted since), it is
+  saved as JSON in `metadata-conflicts/` in the data directory, with a
+  warning in the log. If saving fails, the backend is left as it is.
 * **Health.** Every `health_interval_seconds` each backend is probed and
   replicas that are behind are repaired. `GET /api/filesystems` lists
   the state of each backend in `metadata_replication` (role,
