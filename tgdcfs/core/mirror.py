@@ -62,8 +62,8 @@ logger = logging.getLogger(__name__)
 MirrorMode = Literal["auto", "forward", "reupload"]
 MIRROR_MODES: tuple[MirrorMode, ...] = ("auto", "forward", "reupload")
 
-# How long reads prefer the mirrors after a primary-store failure.
-PRIMARY_DEAD_SECONDS = 60.0
+# How long reads prefer the other stores after a store failed.
+STORE_DEAD_SECONDS = 60.0
 
 
 @dataclass
@@ -141,7 +141,8 @@ class MirrorGroup:
         self._mode = mode
         self._strict = strict
         self._by_key = {ch.key: ch for ch in stores}
-        self._primary_dead_until = 0.0
+        # Monotonic time until which reads avoid a store, per store key.
+        self._dead_until: Dict[str, float] = {}
         # Clean-ups of cancelled copies, which run on after the copy.
         self._discards: Set[asyncio.Task] = set()
 
@@ -168,13 +169,22 @@ class MirrorGroup:
         ch = self._by_key.get(key)
         return ch.store if ch else None
 
-    # -- primary health (read-path circuit breaker) ------------------------
+    # -- store health (read-path circuit breaker) --------------------------
+
+    def mark_dead(self, key: str) -> None:
+        """Have reads try the other stores first for a while. A Telegram
+        mirror shares the primary's bots and floods with it, so the
+        breaker is kept per store, not only for the primary."""
+        self._dead_until[key] = time.monotonic() + STORE_DEAD_SECONDS
+
+    def dead(self, key: str) -> bool:
+        return time.monotonic() < self._dead_until.get(key, 0.0)
 
     def mark_primary_dead(self) -> None:
-        self._primary_dead_until = time.monotonic() + PRIMARY_DEAD_SECONDS
+        self.mark_dead(self._primary.key)
 
     def primary_dead(self) -> bool:
-        return time.monotonic() < self._primary_dead_until
+        return self.dead(self._primary.key)
 
     # -- content parts -----------------------------------------------------
 

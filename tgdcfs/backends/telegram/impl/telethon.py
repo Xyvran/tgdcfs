@@ -77,7 +77,18 @@ class TelethonAPI(ITDLibClient):
         return next(self.__transfer_cycle)
 
     async def __get_messages(self, *args, **kwargs) -> Sequence[tlt.Message]:
-        messages = await self._client.get_messages(*args, **kwargs)
+        # Telethon sleeps through flood waits below its threshold instead of
+        # raising, so a lookup during a flood storm (every bot asking at once
+        # after a restart) just sits there and the caller never fails over
+        # to a mirror. The lookup gets the same limit as a download chunk.
+        timeout, _ = stall_limits()
+        try:
+            async with asyncio.timeout(timeout):
+                messages = await self._client.get_messages(*args, **kwargs)
+        except TimeoutError:
+            raise TechnicalError(
+                f"get_messages got no answer within {timeout:g}s"
+            ) from None
         if not isinstance(messages, TotalList):
             raise TechnicalError("Unexpected response type from get_messages")
         return messages

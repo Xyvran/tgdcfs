@@ -1024,6 +1024,43 @@ proxy:
 * `HTTPS_PROXY`, `ALL_PROXY` and similar environment variables are not
   used; only the `proxy` block counts.
 
+### Proxy on the Docker host
+
+Inside a container `127.0.0.1` and `localhost` are the container itself, so
+a proxy that runs on the Docker host is refused there (`Errno 111`), even
+though `curl` on the host reaches it. Use `host.docker.internal` instead:
+
+```yaml
+proxy:
+  default: socks5h://host.docker.internal:1080
+```
+
+On Linux that name does not exist by default (`Errno -2`) and has to be added:
+
+```bash
+docker run --add-host=host.docker.internal:host-gateway \
+  -v ~/.tgdcfs:/home/tgdcfs/.tgdcfs \
+  -p 1900:1900 \
+  xyvran/tgdcfs
+```
+
+```yaml
+# docker-compose.yml
+services:
+  tgdcfs:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+```
+
+The proxy must listen on an address the container can reach, usually that of
+the Docker bridge (`ip addr show docker0`, often `172.17.0.1`), and not only
+on `127.0.0.1`; a host firewall has to allow the port from the Docker
+network. Avoid `0.0.0.0` for a proxy without a password: anyone who can
+reach the host could use it.
+
+Alternatively run the container with `--network host`. Then `127.0.0.1` is
+the host, and `-p` is not needed.
+
 ## Large folders
 
 A folder listing (WebDAV `PROPFIND`, SFTP `ls`) shows the size and dates of

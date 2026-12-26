@@ -7,7 +7,7 @@ from python_socks import ProxyError
 
 from tgdcfs.config import Config, StoreConfig
 from tgdcfs.errors import TechnicalError
-from tgdcfs.net.proxy import is_proxy_network_error
+from tgdcfs.net.proxy import is_proxy_network_error, proxy_address_hint
 
 from .impl import pyrogram, telethon
 from .interface import TDLibApi
@@ -30,9 +30,10 @@ async def login(config: Config) -> TDLibApi:
         # involved.
         if not is_proxy_network_error(ex):
             raise
-        raise TechnicalError(
-            f"Telegram login through proxy {proxy.masked()} failed: {ex}"
-        ) from ex
+        message = f"Telegram login through proxy {proxy.masked()} failed: {ex}"
+        if hint := await proxy_address_hint(proxy):
+            message += f". {hint}"
+        raise TechnicalError(message) from ex
 
 
 async def _login(config: Config) -> TDLibApi:

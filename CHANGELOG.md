@@ -28,6 +28,11 @@ the fact on the commits that shipped them.
   gateway and CDN downloads go through the proxy as well. `https` and
   MTProxy for Telegram need `lib: telethon`. The config generator has a
   new "Proxy" section. See "Proxy" in the README.
+- A Telegram login that fails through a proxy now says so when the proxy's
+  address is the likely cause: a loopback address, which inside a container
+  is the container itself, or a host name that cannot be resolved, such as
+  `host.docker.internal` on Linux without `--add-host`. The README explains
+  how to reach a proxy on the Docker host (#24).
 - Backfill runs survive a restart. The run is kept in
   `backfill_state.json` in the data directory (written atomically, like
   the replication queue): the descriptors it has read and the outcome of
