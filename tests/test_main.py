@@ -91,9 +91,33 @@ class TestMain:
         factory = await create_store_factory(config)
         result = await factory(config.stores["dc-mirror"])
 
-        login.assert_awaited_once_with(config)
+        # Only a mirror is on Discord: the start does not wait for it.
+        login.assert_awaited_once_with(config, defer=True)
         create.assert_awaited_once_with(config.stores["dc-mirror"], config, bots)
         assert result == "store"
+
+    @pytest.mark.asyncio
+    async def test_store_factory_waits_for_a_discord_primary(self, mocker):
+        config = Config.from_dict(
+            {
+                **CONFIG,
+                "backends": {
+                    **CONFIG["backends"],
+                    "discord": {"bot_token": "t"},
+                },
+                "stores": {
+                    **CONFIG["stores"],
+                    "dc-main": {"backend": "discord", "channel": "42"},
+                },
+                "filesystems": {"notes": {"primary": "dc-main"}},
+            }
+        )
+        mocker.patch("main.telegram.login", mocker.AsyncMock())
+        login = mocker.patch("main.discord.login", mocker.AsyncMock())
+
+        await create_store_factory(config)
+
+        login.assert_awaited_once_with(config, defer=False)
 
     @pytest.mark.asyncio
     async def test_store_factory_rejects_unknown_backend(self, mocker):

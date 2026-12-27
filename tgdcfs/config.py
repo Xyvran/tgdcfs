@@ -1189,6 +1189,7 @@ class DiscordConfig:
     upload_retry_interval: float
     max_concurrent_uploads: int
     max_concurrent_downloads: int
+    max_concurrent_requests: int = 8
 
     DEFAULT_MAX_FILE_SIZE_BYTES = 10_000_000
 
@@ -1227,6 +1228,9 @@ class DiscordConfig:
                 "max_concurrent_uploads", max(3, len(tokens))
             ),
             max_concurrent_downloads=positive("max_concurrent_downloads", 3),
+            # API requests in flight over all bots and stores; Discord bans
+            # an address that keeps running into rate limits.
+            max_concurrent_requests=positive("max_concurrent_requests", 8),
         )
 
 

@@ -33,6 +33,8 @@ from tgdcfs.errors import MessageNotFound, TechnicalError
 from tgdcfs.net.proxy import ProxyConfig, aiohttp_connector, is_proxy_network_error
 from tgdcfs.reqres import Document, MessageResp
 
+from .gate import DiscordBlocked, is_ban
+
 logger = logging.getLogger(__name__)
 
 # Messages older than this cannot be bulk deleted.
@@ -75,6 +77,9 @@ def is_transient(ex: Exception) -> bool:
     Rate limits, server errors, timeouts and connection failures are
     transient; other client errors (permissions, bad requests) are not.
     """
+    if isinstance(ex, DiscordBlocked) or is_ban(ex):
+        # Retrying a ban prolongs it.
+        return False
     if isinstance(ex, discord.RateLimited):
         return True
     status: Any = getattr(ex, "status", None)
@@ -350,7 +355,8 @@ async def login_as_bot(
 
     Transient failures (Discord answering 5xx, connection errors) are
     retried with backoff; anything else, notably an invalid token, is
-    raised at once. A failed attempt closes its client so no session
+    raised at once. A ban of the address is raised at once as
+    :class:`DiscordBlocked`, since every further attempt prolongs it. A failed attempt closes its client so no session
     is left open. With ``proxy`` the API, the gateway and every retry go
     through it; errors then name the (masked) proxy.
     """
@@ -363,6 +369,8 @@ async def login_as_bot(
             return bot
         except Exception as ex:
             await bot.close()
+            if is_ban(ex):
+                raise DiscordBlocked(f"Discord login refused: {ex}") from ex
             if not is_transient(ex):
                 if proxy is not None and is_proxy_network_error(ex):
                     raise TechnicalError(

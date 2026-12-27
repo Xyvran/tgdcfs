@@ -37,9 +37,15 @@ async def create_store_factory(config: Config) -> StoreFactory:
     tdlib_api = (
         await telegram.login(config) if config.uses_backend["telegram"] else None
     )
-    discord_bots = (
-        await discord.login(config) if config.uses_backend["discord"] else None
-    )
+    discord_bots = None
+    if config.uses_backend["discord"]:
+        # A Discord store that only mirrors may come up late: reads go to
+        # the other stores meanwhile. A Discord primary has to be there.
+        discord_primary = any(
+            config.stores[fs.primary].backend == "discord"
+            for fs in config.filesystems.values()
+        )
+        discord_bots = await discord.login(config, defer=not discord_primary)
 
     async def create_store(store_cfg: StoreConfig) -> IStore:
         if store_cfg.backend == "telegram" and tdlib_api is not None:

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from itertools import cycle
 from typing import (
     Any,
     AsyncIterator,
@@ -54,6 +53,7 @@ from tgdcfs.utils.message_cache import channel_cache
 from tgdcfs.utils.throttle import in_background, throttle
 
 from .client import DiscordBotAPI, SentMessage, is_transient
+from .gate import DiscordGate
 
 logger = logging.getLogger(__name__)
 
@@ -100,12 +100,14 @@ class DiscordStore(IStore):
         retry_interval: float = 5.0,
         max_concurrent_uploads: int = 3,
         max_concurrent_downloads: int = 3,
+        gate: Optional[DiscordGate] = None,
     ):
         IStore.__init__(self, key or make_store_key(KEY_PREFIX, str(channel_id)))
-        if not bots:
-            raise ValueError("A Discord store needs at least one bot")
-        self._bots = list(bots)
-        self._bots_cycle = cycle(self._bots)
+        # Shared with the login, not copied: bots that log in after the
+        # start (see ``factory.login``) join the pool here as well.
+        self._bots = bots
+        self._next_bot = 0
+        self._gate = gate if gate is not None else DiscordGate()
         self.channel_id = channel_id
         self._max_part_bytes = max_part_bytes
         self._delete_on_remove = delete_on_remove
@@ -134,21 +136,30 @@ class DiscordStore(IStore):
 
     @property
     def next_bot(self) -> DiscordBotAPI:
-        return next(self._bots_cycle)
+        if not self._bots:
+            raise TechnicalError(f"Discord store {self.key}: no bot is logged in yet")
+        bot = self._bots[self._next_bot % len(self._bots)]
+        self._next_bot += 1
+        return bot
 
     def _pick_bot(self) -> DiscordBotAPI:
         """Round robin for the foreground, the bot free soonest for
         background work."""
+        if not self._bots:
+            return self.next_bot
         return throttle.pick(self._bots, lambda bot: bot.throttle_key) or self.next_bot
 
     async def _with_bot(
         self, action: Callable[[DiscordBotAPI], Awaitable[Any]], bot=None
     ) -> Any:
         """Run one request on ``bot`` (or a picked one), paced when it is
-        background work and with its 429s fed to the throttle."""
+        background work and with its 429s fed to the throttle; refused at
+        once while Discord bans the address."""
+        self._gate.check()
         bot = bot or self._pick_bot()
         async with throttle.request(bot.throttle_key):
-            return await action(bot)
+            async with self._gate.request():
+                return await action(bot)
 
     # -- retries -----------------------------------------------------------
 

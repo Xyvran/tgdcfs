@@ -158,6 +158,18 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- A temporary Discord ban of the address no longer turns into a restart
+  loop. Discord bans an address that keeps running into rate limits, and
+  every request during the ban prolongs it; tgdcfs retried each request
+  and each login, and a failed login stopped the start, so a restarted
+  server renewed the ban. Now a ban stops every Discord request until it
+  has passed (the answer's `Retry-After`, otherwise one minute doubling up
+  to an hour) and is never retried. If the bots of a Discord store that
+  only mirrors cannot log in, the server starts without them and logs
+  them in later in the background. New `backends.discord.max_concurrent_requests`
+  (default 8) caps the API requests in flight, so a listing right after a
+  start no longer fires thousands of lookups at once.
+
 - The first "not caching" warning of the local cache is no longer
   swallowed when the host booted less than a minute before; the
   once-a-minute throttle counted from the system's monotonic clock

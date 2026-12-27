@@ -220,10 +220,6 @@ class TestBasics:
     def test_explicit_key(self, bot):
         assert DiscordStore([bot], CHANNEL, key="dc:custom").key == "dc:custom"
 
-    def test_needs_a_bot(self):
-        with pytest.raises(ValueError):
-            DiscordStore([], CHANNEL)
-
     def test_bots_rotate(self):
         a, b = FakeBot(1), FakeBot(2)
         store = DiscordStore([a, b], CHANNEL)

@@ -213,6 +213,15 @@ remembers who sent what and looks the sender of an older message up
 once. A message whose sender was removed from `bot_tokens` cannot be
 edited by anyone and is replaced by a fresh one on its next change.
 
+Discord temporarily bans an address that keeps running into rate
+limits, and every request made during the ban prolongs it. When a
+request or a login gets that answer, tgdcfs stops sending to Discord
+until the ban has passed (the `Retry-After` of the answer, otherwise one
+minute, doubling up to an hour) instead of retrying. A Discord store
+that only mirrors a file system does not hold up the start either: if
+the bots cannot log in, the server starts without them, reads go to the
+other stores, and the login is retried in the background.
+
 ```yaml
 backends:
   discord:
@@ -223,6 +232,7 @@ backends:
     # upload_retry_interval: 5
     # max_concurrent_uploads: 3     # parts in flight; default: one per bot, at least 3
     # max_concurrent_downloads: 3
+    # max_concurrent_requests: 8    # API requests in flight, all bots together
 
 stores:
   dc-main: {backend: discord, channel: "123456789012345678"}
