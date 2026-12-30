@@ -20,7 +20,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Iterator, List, Optional
 
-from tgdcfs.core.model import TGFSDirectory, TGFSMetadata
+from tgdcfs.core.model import TGFSDirectory, TGFSFileRef, TGFSMetadata
 from tgdcfs.core.repository.impl.metadata.replicated import (
     ReplicatedMetadataRepository,
 )
@@ -276,6 +276,9 @@ class RoutedMetadataRepository(IMetaDataRepository):
         for route in self._routes:
             if id(route) in by_route:
                 await route.repo.save_stats(by_route[id(route)], keep)
+
+    def announce_change(self, fr: TGFSFileRef) -> None:
+        self.route_of(fr.location).repo.announce_change(fr)
 
     async def close(self) -> None:
         for route in self._routes:

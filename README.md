@@ -62,6 +62,8 @@ command line and `sshfs` work against the SFTP interface as well.
   distributed to every store in parallel (see below)
 * **Optional multi-source downloads**: one download pulls pieces from
   the primary and every mirror at once (see below)
+* **Optional live updates** between several instances on one file system,
+  with a webhook for mounts and media servers (see below)
 * **Optional proxies** for Telegram (SOCKS, HTTP(S), MTProxy), Discord and
   GitHub, one per service (see below)
 
@@ -500,6 +502,82 @@ Limitations: git backends store a file reference only as
 `<name>.<descriptor id>`, without the per-file mirror list a
 `pinned_message` tree keeps, so a promoted git replica resolves files
 through the primary store. `gitlab_repo` stores no folder dates.
+
+## Several instances
+
+Several instances can serve the same file system from different places. An
+instance used to read the directory tree only at startup, so changes made
+by another one needed a restart to show up. With `github_repo` metadata it
+can follow them while it runs. The instances do not have to reach each
+other; the metadata repo is all they share.
+
+> **Only one instance may write.** Writing from several instances at once is
+> planned but not safe yet. Give the others `readonly` users only.
+
+On the instance that writes:
+
+```yaml
+    metadata:
+      type: github_repo
+      github_repo: {...}
+      announce_changes: true      # default false
+```
+
+On every instance that follows it:
+
+```yaml
+    metadata:
+      type: github_repo
+      github_repo: {...}          # the same repo and branch
+      watch:                      # or just: watch: true
+        interval_seconds: 10      # default 10, at least 2
+        webhook:                  # optional
+          url: http://127.0.0.1:8099/
+          headers: {Authorization: Bearer secret}
+          quiet_seconds: 5        # wait for further changes; default 5
+          on_start: true          # report a "full" change after a start; default true
+```
+
+* **`watch`** asks GitHub every few seconds whether the branch moved. As
+  long as it did not, that is one small request which does not count
+  against the rate limit. Otherwise the repo tree is read once and the
+  difference is applied to the running tree; everything cached for
+  unchanged files stays.
+* **`announce_changes`** is needed because overwriting a file leaves no
+  trace in the repo, and a WebDAV upload creates an empty file first and
+  then overwrites it. Without it followers can get stuck on the empty or
+  the old content. Overwritten files are collected for a few seconds and
+  marked in one extra commit.
+* `watch` needs a single `github_repo` backend. The writing instance may
+  use several metadata backends (see above) as long as a `github_repo` is
+  the writer; the followers then get just that one.
+* `GET /api/filesystems` shows the state in `metadata_watch`: last check,
+  last change, last error.
+
+**Webhook.** WebDAV cannot tell a client that something changed, so a mount
+or a media server has to be told another way. After changes were found, the
+webhook gets a POST like this (paths as WebDAV clients see them):
+
+```json
+{"event": "changed", "filesystem": "media", "revision": "3f2a...",
+ "sent_at": "2026-12-30T10:00:00+00:00", "full": false,
+ "folders": ["/media/Films", "/media/Films/Heat (1995)"],
+ "added": ["/media/Films/Heat (1995)/Heat.mkv"],
+ "removed": [], "modified": [], "truncated": false}
+```
+
+`folders` lists the folders to read again, parents first. `full: true` means
+that anything may have changed; it is sent after every start, so **a
+receiver must not restart tgdcfs**. At most 1000 files are listed
+(`truncated`), the folders are always complete. A call that is not answered
+with 2xx is repeated. A file still being uploaded is reported when it
+appears and again when it is complete.
+
+`scripts/change_webhook_receiver.py` is a receiver for an rclone mount: it
+refreshes just those folders (`vfs/refresh`) and then runs a command of
+your choice, such as a library scan.
+
+Design notes: `docs/design/multi-instance.md`.
 
 ## Local cache
 

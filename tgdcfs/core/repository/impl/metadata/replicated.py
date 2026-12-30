@@ -42,7 +42,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from tgdcfs.core.model import MetadataGeneration, TGFSDirectory, TGFSMetadata
+from tgdcfs.core.model import (
+    MetadataGeneration,
+    TGFSDirectory,
+    TGFSFileRef,
+    TGFSMetadata,
+)
 from tgdcfs.core.repository.interface import IMetaDataRepository
 from tgdcfs.errors import MetadataNotInitialized, TechnicalError
 
@@ -748,6 +753,9 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         with open(path, "x", encoding="utf-8") as file:
             json.dump(snapshot, file)
 
+    def announce_change(self, fr: TGFSFileRef) -> None:
+        self._writer.repo.announce_change(fr)
+
     async def close(self) -> None:
         for task in (self._maintenance_task, self._flush_task):
             if task is not None and not task.done():
@@ -761,6 +769,8 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                 await self.flush()
             except Exception as ex:
                 logger.error(f"Metadata of {self.name}: final replication failed: {ex}")
+        for backend in self._backends:
+            await backend.repo.close()
 
     # -- promotion and health ----------------------------------------------
 

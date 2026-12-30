@@ -106,6 +106,13 @@ def create_manager_app(
                     if client is not None and client.metadata_api is not None
                     else None
                 ),
+                # Following the changes of other instances
+                # (``metadata.watch``); ``None`` when that is off.
+                "metadata_watch": (
+                    client.watcher.status()
+                    if client is not None and client.watcher is not None
+                    else None
+                ),
                 "primary_dead": bool(
                     client
                     and client.mirror_group

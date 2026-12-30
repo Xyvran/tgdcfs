@@ -18,6 +18,16 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- Follow the changes of another instance without a restart. With the new
+  `metadata.watch` (default off, `github_repo` only) an instance asks the
+  metadata repo every `interval_seconds` (default 10) whether something
+  changed and applies the difference to the running tree. The instance that
+  writes sets `metadata.announce_changes: true` (default false) so files
+  overwritten in place are noticed too. An optional `watch.webhook` is
+  called with the folders and files that changed, for mounts and media
+  servers; `scripts/change_webhook_receiver.py` is a ready-made receiver
+  for rclone. `GET /api/filesystems` has a new field `metadata_watch`. Only
+  one instance may write. See "Several instances" in the README.
 - Outbound proxies, one per service (#17). The new optional top-level
   `proxy` block names a proxy for Telegram, Discord and the GitHub metadata
   backend, plus a `default` for all of them: `socks5`, `socks5h`, `socks4`,

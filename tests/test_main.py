@@ -2,8 +2,14 @@ from typing import Any, Dict
 
 import pytest
 
-from main import create_clients, create_store_factory, main, run_server
-from tgdcfs.config import Config
+from main import (
+    create_clients,
+    create_store_factory,
+    main,
+    run_server,
+    start_metadata_watchers,
+)
+from tgdcfs.config import Config, MetadataWatchConfig
 
 CONFIG: Dict[str, Any] = {
     "backends": {
@@ -180,6 +186,7 @@ class TestMain:
         mock_create_app = mocker.patch("main.create_app")
         mock_run_server = mocker.patch("main.run_server")
         mocker.patch("main.start_replication_workers", return_value=[])
+        mocker.patch("main.start_metadata_watchers", return_value=[])
         mock_config = mocker.Mock()
         mock_config.tgdcfs.server.host = "0.0.0.0"
         mock_config.tgdcfs.server.port = 9000
@@ -216,3 +223,16 @@ class TestMain:
         mock_run_server.assert_called_once_with(mock_app, "0.0.0.0", 9000, "TGDCFS")
         stats.close.assert_awaited_once()
         metadata_api.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_only_file_systems_with_watch_get_a_watcher(self, mocker):
+        config = Config.from_dict(CONFIG)
+        config.filesystems["media"].metadata.watch = MetadataWatchConfig()
+        start = mocker.patch("main.MetadataWatcher.start")
+        clients = {name: mocker.Mock(watcher=None) for name in ("media", "notes")}
+
+        watchers = start_metadata_watchers(clients, config)
+
+        assert watchers == [clients["media"].watcher]
+        assert clients["notes"].watcher is None
+        start.assert_called_once_with()

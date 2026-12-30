@@ -228,6 +228,10 @@ class IStore(metaclass=ABCMeta):
 
     # -- bookkeeping -------------------------------------------------------
 
+    def forget_cached(self, message_ids: Iterable[int]) -> None:
+        """Another instance edited these messages: read them again on the
+        next use. The default has no cache."""
+
     @abstractmethod
     async def delete_messages(
         self, message_ids: Iterable[int], force: bool = False

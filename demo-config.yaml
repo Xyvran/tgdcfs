@@ -102,6 +102,17 @@ filesystems:
         repo: 'tgdcfs-demo/tgdcfs-demo'
         commit: 'master'
         access_token: hidden
+      # Several instances on one file system (see the README): the one that
+      # writes announces files it overwrites, the others watch the repo and
+      # can report changes to a webhook. Only one instance may write.
+      # announce_changes: true
+      # watch:
+      #   interval_seconds: 10
+      #   webhook:
+      #     url: http://127.0.0.1:8099/
+      #     headers: {Authorization: Bearer secret}
+      #     quiet_seconds: 5
+      #     on_start: true
 
 tgdcfs:
   users:

@@ -28,6 +28,7 @@ from tgdcfs.core.backfill_state import BackfillState
 from tgdcfs.core.client import StoreFactory
 from tgdcfs.core.local_cache import CacheSweeper, LocalCache
 from tgdcfs.core.replication import ReplicationQueue, ReplicationWorker
+from tgdcfs.core.watch import MetadataWatcher
 from tgdcfs.utils.message_cache import set_message_cache_size
 
 
@@ -116,6 +117,20 @@ def start_replication_workers(
     return workers
 
 
+def start_metadata_watchers(clients: Clients, config: Config) -> List[MetadataWatcher]:
+    """One watcher per file system with ``metadata.watch``."""
+    watchers: List[MetadataWatcher] = []
+    for filesystem in config.filesystems.values():
+        client = clients.get(filesystem.name)
+        if client is None or filesystem.metadata.watch is None:
+            continue
+        client.watcher = MetadataWatcher(client, filesystem.metadata.watch)
+        watchers.append(client.watcher)
+    for watcher in watchers:
+        watcher.start()
+    return watchers
+
+
 async def run_server(app, host: str, port: int, name: str):
     """Run a server with proper configuration"""
     logger = logging.getLogger(__name__)
@@ -164,18 +179,23 @@ async def main():
         logger.error("Failed to start the SFTP server: %s", ex)
         sftp_acceptor = None
 
+    watchers = start_metadata_watchers(clients, config)
+
     try:
         await run_server(
             app, config.tgdcfs.server.host, config.tgdcfs.server.port, "TGDCFS"
         )
     finally:
+        for watcher in watchers:
+            await watcher.stop()
         for worker in workers:
             await worker.stop()
         # Size and dates read by listings since the last write
         # (``listing.stat_in_metadata``).
         for client in clients.values():
             await client.file_api.stats.close()
-        # Metadata replicas still waiting for their next snapshot.
+        # Metadata replicas still waiting for their next snapshot, and
+        # overwritten files not announced yet.
         for client in clients.values():
             if client.metadata_api is not None:
                 await client.metadata_api.close()

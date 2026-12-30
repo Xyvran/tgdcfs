@@ -59,7 +59,7 @@ from tgdcfs.utils.chunk_cache import (
     block_range,
     chunk_cache,
 )
-from tgdcfs.utils.message_cache import MessageCache
+from tgdcfs.utils.message_cache import MessageCache, channel_cache
 from tgdcfs.utils.others import exclude_none
 from tgdcfs.utils.prefetching_chain import prefetching_chain
 from tgdcfs.utils.throttle import in_background, throttle
@@ -574,6 +574,12 @@ class TelegramStore(MessageBroker, IStore):
         return await self.tdlib.next_bot.pin_message(
             PinMessageReq(chat=self.private_file_channel, message_id=message_id)
         )
+
+    def forget_cached(self, message_ids: Iterable[int]) -> None:
+        cache = channel_cache(self.private_file_channel)
+        for message_id in message_ids:
+            cache.forget(message_id)
+            chunk_cache().invalidate(self.private_file_channel, message_id)
 
     async def search_messages(self, search: str) -> list[MessageResp]:
         self.__try_acquire("TelegramStore.search_messages")

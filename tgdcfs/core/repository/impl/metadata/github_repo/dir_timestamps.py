@@ -5,7 +5,7 @@ import os
 import queue
 import tempfile
 import threading
-from typing import Iterable, Optional, Tuple
+from typing import Collection, Iterable, Optional, Tuple
 
 from github.Repository import Repository
 
@@ -177,6 +177,10 @@ class DirTimestampStore:
 
         stale: set[str] = set()
         for changed in files:
+            # A file ref with a new content was only announced as
+            # overwritten, which is no change to the folder either.
+            if changed.status == "modified":
+                continue
             for name in (changed.filename, getattr(changed, "previous_filename", None)):
                 # A stats file changes no folder's dates, see
                 # ``_latest_commit_date``.
@@ -211,6 +215,28 @@ class DirTimestampStore:
             self._queued.add(path)
         self._queue.put(path)
         self._ensure_workers()
+
+    def advance(
+        self,
+        head: str,
+        date: datetime.datetime,
+        changed: Iterable[str],
+        new: Collection[str] = (),
+        gone: Iterable[str] = (),
+    ) -> None:
+        """The branch moved to ``head`` while the server runs: files were
+        added to or removed from the ``changed`` folders."""
+        with self._lock:
+            for path in gone:
+                self._entries.pop(path, None)
+            for path in changed:
+                found = self._entries.get(path)
+                if found is not None:
+                    self._entries[path] = (found[0], date)
+                elif path in new:
+                    self._entries[path] = (date, date)
+            self._head = head
+            self._unsaved += 1
 
     # --- background fill ----------------------------------------------------
 

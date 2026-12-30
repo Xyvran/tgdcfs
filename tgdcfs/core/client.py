@@ -1,4 +1,6 @@
-from typing import Awaitable, Callable, Dict, List, Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional
 
 from tgdcfs.backends.base import IStore
 from tgdcfs.config import (
@@ -31,6 +33,9 @@ from tgdcfs.core.repository.interface import (
     IFDRepository,
     IFileContentRepository,
 )
+
+if TYPE_CHECKING:
+    from tgdcfs.core.watch import MetadataWatcher
 
 # Builds the live store for a store config; the backends' logins live
 # behind it so ``Client.create`` never touches a backend library.
@@ -65,6 +70,9 @@ class Client:
         self.filesystem = filesystem
         # The local cache shared by every file system; ``None`` when off.
         self.cache = cache
+        # Follows the changes of other instances (``metadata.watch``); set
+        # once the server runs.
+        self.watcher: Optional["MetadataWatcher"] = None
 
     @property
     def message_api(self) -> IStore:
@@ -184,6 +192,8 @@ class Client:
 
         metadata_api = MetaDataApi(metadata_repo)
         await metadata_api.init()
+        if filesystem.metadata.announce_changes:
+            fd_repo.on_edited = metadata_api.announce_change
 
         on_written = None
         # Every write goes to the queue when the mirrors are filled in the

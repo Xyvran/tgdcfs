@@ -15,7 +15,9 @@ from tgdcfs.core.model import (
     FileStat,
     MetadataGeneration,
     TGFSDirectory,
+    TGFSFileRef,
     TGFSMetadata,
+    TreeChanges,
 )
 from tgdcfs.core.repository.impl.metadata.git_layout import (
     Layout,
@@ -44,6 +46,7 @@ from .generation_file import (
 )
 from .gh_directory import GithubConfig, GithubDirectory
 from .stats_file import STATS_COMMIT_PREFIX, STATS_FILE_NAME
+from .tree_sync import ContentAnnouncer, RepoFollower
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +95,28 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             name_key=name_key,
             timestamps=self._timestamps,
         )
+        self._follower = RepoFollower(
+            self._ghc, self._timestamps, self._decode_name, self.root
+        )
+        self._announcer = ContentAnnouncer(self._ghc)
 
     async def push(self) -> None:
         pass
+
+    # -- several instances on one repo ---------------------------------------
+
+    async def pull_changes(self) -> Optional[TreeChanges]:
+        changes = await self._follower.pull()
+        if changes is not None:
+            # The folder dates moved along; keep them for the next start.
+            await asyncio.to_thread(self._timestamps.save)
+        return changes
+
+    def announce_change(self, fr: TGFSFileRef) -> None:
+        self._announcer.add(fr)
+
+    async def close(self) -> None:
+        await self._announcer.close()
 
     # -- file stats (``listing.stat_in_metadata``) -------------------------
     #
@@ -423,11 +445,17 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             self._ghc, name="root", parent=None, children=[], files=[]
         )
         self._restore_root_timestamps(root)
+        # Stays empty when the load fails halfway: the follower then adds
+        # whatever is missing.
+        self._follower.loaded({})
 
         try:
             entries = self._read_tree()
             if entries is not None:
                 self._build_from_tree(entries, root)
+                self._follower.loaded(
+                    {e.path: e.sha for e in entries if e.type == "blob"}
+                )
             else:
                 contents = self._ghc.repo.get_contents("", ref=self._ghc.commit)
                 self._process_contents(contents, root)

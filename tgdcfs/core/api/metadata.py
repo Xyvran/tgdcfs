@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Iterable, Optional
 
-from tgdcfs.core.model import TGFSDirectory, TGFSMetadata
+from tgdcfs.core.model import TGFSDirectory, TGFSFileRef, TGFSMetadata, TreeChanges
 from tgdcfs.core.repository.interface import IMetaDataRepository
 
 
@@ -47,6 +47,12 @@ class MetaDataApi:
 
     def status(self) -> Optional[dict]:
         return self.__metadata_repo.status()
+
+    async def pull_changes(self) -> Optional[TreeChanges]:
+        return await self.__metadata_repo.pull_changes()
+
+    def announce_change(self, fr: TGFSFileRef) -> None:
+        self.__metadata_repo.announce_change(fr)
 
     def check_removable(self, directory: TGFSDirectory) -> None:
         self.__metadata_repo.check_removable(directory)

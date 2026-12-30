@@ -1,3 +1,4 @@
+from .changes import TreeChanges
 from .directory import TGFSDirectory, TGFSFileRef
 from .file import EMPTY_FILE_MESSAGE, TGFSFileDesc, TGFSFileVersion
 from .generation import MetadataGeneration, MetadataGenerationSerialized
@@ -12,6 +13,7 @@ from .stat import FileStat, FileStatSerialized
 
 __all__ = [
     "TGFSMetadata",
+    "TreeChanges",
     "MetadataGeneration",
     "MetadataGenerationSerialized",
     "TGFSDirectory",

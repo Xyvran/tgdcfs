@@ -9,6 +9,7 @@ from tgdcfs.core.model import (
     TGFSFileRef,
     TGFSFileVersion,
     TGFSMetadata,
+    TreeChanges,
 )
 from tgdcfs.errors import MetadataNotInitialized
 from tgdcfs.reqres import FileContent, SentFileMessage, UploadableFileMessage
@@ -173,6 +174,20 @@ class IMetaDataRepository(metaclass=ABCMeta):
         """State of the replication for the management API; ``None``
         for a single backend."""
         return None
+
+    # -- several instances on one file system -------------------------------
+
+    async def pull_changes(self) -> Optional[TreeChanges]:
+        """Apply what other instances changed in the backend to the tree in
+        memory (``metadata.watch``); ``None`` when nothing new is there."""
+        raise NotImplementedError(
+            f"{type(self).__name__} cannot follow the changes of other instances"
+        )
+
+    def announce_change(self, fr: TGFSFileRef) -> None:
+        """The descriptor of ``fr`` was edited in place. A backend whose
+        stored tree does not show that leaves a mark for the instances
+        that follow it (``metadata.announce_changes``)."""
 
     # -- structural changes --------------------------------------------------
 

@@ -61,10 +61,12 @@ class GithubConfig:
         called on the loop, froze every other request for that long,
         so clients waiting on an upload or a listing timed out.
         """
-        async with self._async_lock():
+        async with self.exclusive():
             return await asyncio.to_thread(self.write_sync, fn, *args)
 
-    def _async_lock(self) -> asyncio.Lock:
+    def exclusive(self) -> asyncio.Lock:
+        """The lock every async write queues on, for a caller that has to
+        keep the branch and the tree in memory still for longer."""
         # One per event loop: an ``asyncio.Lock`` is bound to the loop it
         # was first used on.
         loop = asyncio.get_running_loop()

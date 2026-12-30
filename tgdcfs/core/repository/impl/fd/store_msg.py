@@ -36,6 +36,9 @@ class StoreFDRepository(IFDRepository):
         self._mirror_group = mirror_group
         # Descriptor texts seen before, for when no store answers.
         self._text_cache = text_cache
+        # Called after an existing descriptor was edited in place, which
+        # the metadata does not show (``metadata.announce_changes``).
+        self.on_edited: Optional[Callable[[TGFSFileRef], None]] = None
         # Whether this instance's local cache holds a pending version in
         # full (``write_ack: cache``). Such a version is readable here and
         # nowhere else.
@@ -67,6 +70,8 @@ class StoreFDRepository(IFDRepository):
         self, fd: TGFSFileDesc, fr: Optional[TGFSFileRef] = None
     ) -> FDRepositoryResp:
         resp = await self._save(fd, fr)
+        if self.on_edited is not None and fr is not None:
+            self.on_edited(fr)
         if self._text_cache is not None:
             self._text_cache.put(resp.store or self.key, resp.message_id, fd.to_json())
         return resp

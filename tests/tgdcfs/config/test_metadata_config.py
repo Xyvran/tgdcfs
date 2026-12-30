@@ -162,3 +162,73 @@ class TestLongForm:
 
         assert fs.metadata.routes[0].backends[0] == "gl"
         assert fs.metadata.name == "media"
+
+
+GITHUB = {
+    "type": "github_repo",
+    "github_repo": {"repo": "o/r", "commit": "main", "access_token": "t"},
+}
+
+
+class TestSeveralInstances:
+    def test_off_by_default(self):
+        config = MetadataConfig.from_dict(GITHUB)
+        assert config.watch is None
+        assert config.announce_changes is False
+
+    def test_short_and_long_form(self):
+        config = MetadataConfig.from_dict({**GITHUB, "watch": True})
+        assert config.watch is not None
+        assert config.watch.interval_seconds == 10
+        assert config.watch.webhook is None
+
+        config = MetadataConfig.from_dict(
+            {
+                **GITHUB,
+                "watch": {
+                    "interval_seconds": 30,
+                    "webhook": {
+                        "url": "http://hook:1/x",
+                        "headers": {"X-Token": 5},
+                        "on_start": False,
+                    },
+                },
+            }
+        )
+        assert config.watch is not None and config.watch.webhook is not None
+        assert config.watch.interval_seconds == 30
+        assert config.watch.webhook.headers == {"X-Token": "5"}
+        assert config.watch.webhook.on_start is False
+
+        off = {**GITHUB, "watch": {"enabled": False}}
+        assert MetadataConfig.from_dict(off).watch is None
+
+    @pytest.mark.parametrize(
+        "watch, message",
+        [
+            ("yes", "true, false or a mapping"),
+            ({"interval_seconds": 1}, "at least 2"),
+            ({"interval_seconds": "x"}, "number of seconds"),
+            ({"webhook": "ftp://x"}, "http://"),
+            ({"webhook": {"headers": {}, "url": ""}}, "http://"),
+        ],
+    )
+    def test_bad_values(self, watch, message):
+        with pytest.raises(ValueError, match=message):
+            MetadataConfig.from_dict({**GITHUB, "watch": watch})
+
+    def test_a_replicated_tree_cannot_be_watched(self):
+        backends = {"gh": GITHUB, "pin": {"type": "pinned_message"}}
+        with pytest.raises(ValueError, match="single metadata backend"):
+            MetadataConfig.from_dict({"backends": backends, "watch": True})
+        # The writing side may be replicated.
+        config = MetadataConfig.from_dict(
+            {"backends": backends, "announce_changes": True}
+        )
+        assert config.announce_changes
+
+    def test_both_need_github(self):
+        with pytest.raises(ValueError, match="github_repo"):
+            MetadataConfig.from_dict({"type": "pinned_message", "watch": True})
+        with pytest.raises(ValueError, match="github_repo"):
+            MetadataConfig.from_dict({"announce_changes": True})

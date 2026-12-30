@@ -338,6 +338,11 @@ class DiscordStore(IStore):
                     cache[mid] = await self._resolve_overflow(message)
         return cache.gets(ids)
 
+    def forget_cached(self, message_ids: Iterable[int]) -> None:
+        cache = channel_cache(self.channel_id)
+        for message_id in message_ids:
+            cache.forget(message_id)
+
     async def search_messages(self, search: str) -> list[MessageResp]:
         # Discord offers no message search to bots; nothing above this
         # layer depends on it.

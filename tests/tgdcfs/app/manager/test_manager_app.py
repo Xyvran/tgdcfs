@@ -10,6 +10,7 @@ class TestManagerApp:
     @pytest.fixture
     def mock_client(self, mocker):
         client = mocker.Mock(spec=Client)
+        client.watcher = None
         client.store = mocker.Mock()
         client.store.key = "tg:123456"
         client.store.get_messages = mocker.AsyncMock()
@@ -90,6 +91,7 @@ class TestManagerApp:
                 "write_ack": "primary",
                 "metadata": "pinned_message",
                 "metadata_replication": None,
+                "metadata_watch": None,
                 "primary_dead": False,
             }
         }

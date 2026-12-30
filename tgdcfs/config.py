@@ -3,6 +3,7 @@ import os
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Literal, Mapping, Optional, Self, TypedDict
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -229,6 +230,8 @@ class MetadataConfigDict(TypedDict, total=False):
     flush_interval_seconds: Optional[float]
     health_interval_seconds: Optional[float]
     auto_promote: Optional[bool]
+    watch: Any
+    announce_changes: Optional[bool]
 
 
 @dataclass
@@ -286,6 +289,89 @@ class MetadataBackendConfig:
         return ("pinned_message",)
 
 
+@dataclass
+class ChangeWebhookConfig:
+    """Where the changes found by ``metadata.watch`` are posted to.
+
+    Changes are collected until none came in for ``quiet_seconds``. With
+    ``on_start`` a call saying ``full`` is made after every start, because
+    nobody watched while the server was down.
+    """
+
+    url: str
+    headers: Dict[str, str] = field(default_factory=dict)
+    quiet_seconds: float = 5.0
+    on_start: bool = True
+
+    @classmethod
+    def from_dict(cls, data: Any, where: str) -> Self:
+        if isinstance(data, str):
+            data = {"url": data}
+        if not isinstance(data, dict):
+            raise ValueError(f"{where}: expected a URL or a mapping")
+        url = str(data.get("url") or "")
+        if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
+            raise ValueError(f"{where}.url: an http:// or https:// URL is required")
+        headers = data.get("headers") or {}
+        if not isinstance(headers, dict):
+            raise ValueError(f"{where}.headers: expected a mapping")
+        return cls(
+            url=url,
+            headers={str(k): str(v) for k, v in headers.items()},
+            quiet_seconds=_seconds(data, "quiet_seconds", 5.0, where),
+            on_start=bool(data.get("on_start", True)),
+        )
+
+
+@dataclass
+class MetadataWatchConfig:
+    """Follow the changes other instances make while the server runs,
+    looking for them every ``interval_seconds``."""
+
+    interval_seconds: float = 10.0
+    webhook: Optional[ChangeWebhookConfig] = None
+
+    MIN_INTERVAL = 2.0
+
+    @classmethod
+    def from_dict(cls, data: Any, where: str) -> Optional[Self]:
+        if data is None or data is False:
+            return None
+        if data is True:
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError(f"{where}: expected true, false or a mapping")
+        if not data.get("enabled", True):
+            return None
+        interval = _seconds(data, "interval_seconds", 10.0, where)
+        if interval < cls.MIN_INTERVAL:
+            raise ValueError(
+                f"{where}.interval_seconds: must be at least {cls.MIN_INTERVAL:g}"
+            )
+        webhook = data.get("webhook")
+        return cls(
+            interval_seconds=interval,
+            webhook=(
+                ChangeWebhookConfig.from_dict(webhook, f"{where}.webhook")
+                if webhook
+                else None
+            ),
+        )
+
+
+def _seconds(data: Mapping[str, Any], key: str, default: float, where: str) -> float:
+    value: Any = data.get(key)
+    if value is None:
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}.{key}: expected a number of seconds")
+    if not 0 < number < float("inf"):
+        raise ValueError(f"{where}.{key}: must be greater than 0")
+    return number
+
+
 # Minimum number of backends per route for each ``redundancy`` level.
 REDUNDANCY_LEVELS: Dict[str, int] = {"single": 1, "mirror": 2, "triple": 3}
 
@@ -326,6 +412,10 @@ class MetadataConfig:
     every route must have. With ``auto_promote`` a replica takes over
     when the writer fails. ``type``/``github_repo`` describe the writer
     of ``/``.
+
+    Several instances on one file system: the one that writes sets
+    ``announce_changes`` so files it overwrites are visible in the
+    metadata repo, the ones that read set ``watch`` to follow it.
     """
 
     name: str
@@ -338,6 +428,8 @@ class MetadataConfig:
     flush_interval_seconds: float = 5.0
     health_interval_seconds: float = 30.0
     auto_promote: bool = True
+    watch: Optional[MetadataWatchConfig] = None
+    announce_changes: bool = False
 
     @property
     def replicated(self) -> bool:
@@ -347,6 +439,34 @@ class MetadataConfig:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         name = data.get("name", "default")
+        config = cls._backends_from_dict(name, data)
+        where = f"filesystems.{name}.metadata"
+        config.watch = MetadataWatchConfig.from_dict(
+            data.get("watch"), f"{where}.watch"
+        )
+        config.announce_changes = bool(data.get("announce_changes", False))
+        if config.watch is not None:
+            if config.replicated:
+                # Such a group writes on its own (catching replicas up,
+                # promoting one), which only one instance may do.
+                raise ValueError(
+                    f"{where}.watch: only works with a single metadata backend; "
+                    f"give an instance that follows another one just the backend "
+                    f"that instance writes to"
+                )
+            if config.type != MetadataType.GITHUB_REPO:
+                raise ValueError(f"{where}.watch: needs a github_repo backend")
+        if config.announce_changes and not any(
+            config.backends[route.backends[0]].type == MetadataType.GITHUB_REPO
+            for route in config.routes
+        ):
+            raise ValueError(
+                f"{where}.announce_changes: needs a github_repo backend as writer"
+            )
+        return config
+
+    @classmethod
+    def _backends_from_dict(cls, name: str, data: Mapping[str, Any]) -> Self:
         if data.get("backends") is None:
             backend = MetadataBackendConfig.from_dict("default", dict(data))
             return cls(
@@ -470,18 +590,6 @@ class MetadataConfig:
                 f"{where}.backends: {', '.join(unused)} not used by any route"
             )
 
-        def seconds(key: str, default: float) -> float:
-            value: Any = data.get(key)
-            if value is None:
-                return default
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                raise ValueError(f"{where}.{key}: expected a number of seconds")
-            if number <= 0:
-                raise ValueError(f"{where}.{key}: must be greater than 0")
-            return number
-
         root_writer = backends[routes[0].backends[0]]
         return cls(
             name=name,
@@ -491,8 +599,10 @@ class MetadataConfig:
             backends=backends,
             routes=routes,
             redundancy=redundancy,
-            flush_interval_seconds=seconds("flush_interval_seconds", 5.0),
-            health_interval_seconds=seconds("health_interval_seconds", 30.0),
+            flush_interval_seconds=_seconds(data, "flush_interval_seconds", 5.0, where),
+            health_interval_seconds=_seconds(
+                data, "health_interval_seconds", 30.0, where
+            ),
             auto_promote=bool(data.get("auto_promote", True)),
         )
 
