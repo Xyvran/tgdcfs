@@ -49,6 +49,15 @@ DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_CONNECT_TIMEOUT = 15.0
 DOWNLOAD_READ_TIMEOUT = 120.0
 
+# The parts of one upload are sent within minutes of each other; message
+# ids further apart than this are read back as separate ranges.
+HISTORY_CLUSTER_GAP = (10 * 60 * 1000) << 22
+# Discord returns this many messages per history request.
+HISTORY_PAGE_SIZE = 100
+# A range read gives up after this many messages per wanted id, when
+# other uploads sit in between; the rest is fetched one by one.
+HISTORY_READ_FACTOR = 4
+
 
 @dataclass
 class SentMessage:
@@ -69,6 +78,18 @@ def _to_message_resp(message: discord.Message) -> MessageResp:
             mime_type=att.content_type,
         )
     return MessageResp(message_id=message.id, text=message.content or "", document=doc)
+
+
+def _clusters(message_ids: Sequence[int]) -> List[List[int]]:
+    """The distinct ``message_ids`` in ascending order, split where two
+    neighbours lie further apart than :data:`HISTORY_CLUSTER_GAP`."""
+    clusters: List[List[int]] = []
+    for mid in sorted(set(message_ids)):
+        if clusters and mid - clusters[-1][-1] <= HISTORY_CLUSTER_GAP:
+            clusters[-1].append(mid)
+        else:
+            clusters.append([mid])
+    return clusters
 
 
 def is_transient(ex: Exception) -> bool:
@@ -194,13 +215,51 @@ class DiscordBotAPI:
     async def get_messages(
         self, channel_id: int, message_ids: Sequence[int]
     ) -> List[Optional[MessageResp]]:
-        # Discord has no bulk fetch; requests run concurrently and the
-        # library's rate limiter paces them.
-        return list(
-            await asyncio.gather(
-                *(self.get_message(channel_id, mid) for mid in message_ids)
-            )
-        )
+        # Discord has no bulk fetch by id, but reads a channel back in id
+        # order, a page of 100 messages per request. The parts of one
+        # upload sit next to each other, so reading the range they span
+        # costs one request per page instead of one per part. A listing
+        # right after a restart checks hundreds of parts at once; one
+        # concurrent request each ran into a storm of 429s, since the
+        # whole batch held a single slot of the gate. Requests now run one
+        # after another.
+        found: Dict[int, MessageResp] = {}
+        if message_ids:
+            channel = await self._channel(channel_id)
+            for cluster in _clusters(message_ids):
+                for mid in await self._read_range(channel, cluster, found):
+                    if (message := await self.get_message(channel_id, mid)) is not None:
+                        found[mid] = message
+        return [found.get(mid) for mid in message_ids]
+
+    @staticmethod
+    async def _read_range(
+        channel: Any, message_ids: List[int], found: Dict[int, MessageResp]
+    ) -> List[int]:
+        """Read ``channel`` from the first of the ascending ``message_ids``
+        on and put the ones met into ``found``.
+
+        Returns the ids the read did not get to. A wanted id the read went
+        past was deleted and is not returned.
+        """
+        wanted = set(message_ids)
+        budget = max(HISTORY_PAGE_SIZE, HISTORY_READ_FACTOR * len(message_ids))
+        last = message_ids[0] - 1
+        read = 0
+        async for message in channel.history(
+            limit=None, after=discord.Object(id=last), oldest_first=True
+        ):
+            last = message.id
+            read += 1
+            if message.id in wanted:
+                found[message.id] = _to_message_resp(message)
+                wanted.discard(message.id)
+            if not wanted or last >= message_ids[-1] or read >= budget:
+                break
+        else:
+            # The channel ended: nothing after ``last`` exists.
+            return []
+        return sorted(mid for mid in wanted if mid > last)
 
     async def get_pinned_messages(self, channel_id: int) -> List[MessageResp]:
         channel = await self._channel(channel_id)

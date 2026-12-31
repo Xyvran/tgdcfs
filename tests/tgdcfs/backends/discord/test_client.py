@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import AsyncIterator, List, Optional
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
@@ -78,6 +78,91 @@ class FakeResponse:
         self.closed = True
 
 
+class FakeHistory:
+    """``channel.history`` over ``messages``, counting the pages read."""
+
+    def __init__(self, messages, page_size: int = 100):
+        self.messages = sorted(messages, key=lambda m: m.id)
+        self.page_size = page_size
+        self.calls: List[int] = []
+        self.pages = 0
+
+    def __call__(self, limit=None, after=None, oldest_first=None):
+        assert limit is None and oldest_first is True
+        self.calls.append(after.id)
+        return self._iterate(after.id)
+
+    async def _iterate(self, after: int):
+        newer = [m for m in self.messages if m.id > after]
+        for i, message in enumerate(newer):
+            if i % self.page_size == 0:
+                self.pages += 1
+            yield message
+
+
+GAP = 3600 * 1000 << 22  # an hour apart, beyond HISTORY_CLUSTER_GAP
+
+
+class TestGetMessages:
+    async def test_parts_of_one_upload_take_one_request_per_page(self, api, channel):
+        ids = list(range(1000, 1250))
+        channel.history = history = FakeHistory([make_message(i) for i in ids])
+        got = await api.get_messages(CHANNEL, ids)
+        assert [m.message_id for m in got] == ids
+        assert history.calls == [999]
+        assert history.pages == 3
+        channel.fetch_message.assert_not_awaited()
+
+    async def test_keeps_the_order_and_repeats_of_the_request(self, api, channel):
+        channel.history = FakeHistory([make_message(i) for i in (5, 6, 7)])
+        got = await api.get_messages(CHANNEL, [7, 5, 7])
+        assert [m.message_id for m in got] == [7, 5, 7]
+
+    async def test_deleted_message_inside_the_range_is_none(self, api, channel):
+        channel.history = FakeHistory([make_message(i) for i in (10, 12, 13)])
+        got = await api.get_messages(CHANNEL, [10, 11, 12])
+        assert got[1] is None
+        assert got[0].message_id == 10 and got[2].message_id == 12
+        channel.fetch_message.assert_not_awaited()
+
+    async def test_message_after_the_end_of_the_channel_is_none(self, api, channel):
+        channel.history = FakeHistory([make_message(10)])
+        first, second = await api.get_messages(CHANNEL, [10, 11])
+        assert first.message_id == 10
+        assert second is None
+        channel.fetch_message.assert_not_awaited()
+
+    async def test_ids_far_apart_are_separate_ranges(self, api, channel):
+        a, b = 10, 10 + GAP
+        channel.history = history = FakeHistory(
+            [make_message(a)]
+            + [make_message(a + i) for i in range(1, 500)]
+            + [make_message(b)]
+        )
+        got = await api.get_messages(CHANNEL, [a, b])
+        assert [m.message_id for m in got] == [a, b]
+        assert history.calls == [a - 1, b - 1]
+        assert history.pages == 2
+
+    async def test_crowded_range_falls_back_to_single_fetches(self, api, channel):
+        # Other uploads fill the range: the read stops after its budget
+        # and the rest is fetched by id, one after another.
+        a, b = 1, 1000
+        channel.history = history = FakeHistory(
+            [make_message(i) for i in range(a, b + 1)]
+        )
+        channel.fetch_message.side_effect = lambda mid: make_message(mid)
+        got = await api.get_messages(CHANNEL, [a, b])
+        assert [m.message_id for m in got] == [a, b]
+        assert history.pages == 1
+        channel.fetch_message.assert_awaited_once_with(b)
+
+    async def test_no_request_without_ids(self, api, channel):
+        channel.history = history = FakeHistory([])
+        assert await api.get_messages(CHANNEL, []) == []
+        assert history.calls == []
+
+
 class TestMessages:
     async def test_send_text(self, api, channel):
         channel.send.return_value = make_message(11)
@@ -133,10 +218,10 @@ class TestMessages:
         assert api.user_id is None
 
     async def test_get_messages_maps_attachments(self, api, channel):
-        channel.fetch_message.side_effect = [
-            make_message(1, "text", [make_attachment(9)]),
-            make_message(2, "plain"),
-        ]
+        history = FakeHistory(
+            [make_message(1, "text", [make_attachment(9)]), make_message(2, "plain")]
+        )
+        channel.history = history
         first, second = await api.get_messages(CHANNEL, [1, 2])
         assert first.document.size == 9
         assert first.text == "text"
